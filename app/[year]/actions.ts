@@ -19,6 +19,27 @@ async function authorise(season: number): Promise<{ email: string } | { error: s
   return email ? { email } : { error: "You've been signed out. Refresh the page and sign in again." };
 }
 
+/** One-tap sign-up: copies the details from this year's entry. */
+export async function joinNextSeason(season: number): Promise<ActionState> {
+  const who = await authorise(season);
+  if ("error" in who) return who;
+  // Already in (e.g. from another tab): don't overwrite details edited since.
+  if (!(await getEntrantByEmail(who.email, season))) {
+    const previous = await getEntrantByEmail(who.email, season - 1);
+    if (!previous?.ageConfirmed) return { error: "We couldn't find your details. Refresh the page and try again." };
+    await upsertEntrantProfile({
+      season,
+      email: who.email,
+      displayName: previous.displayName,
+      socialHandle: previous.socialHandle,
+      tagConsent: previous.tagConsent,
+      ageConfirmed: true,
+    });
+  }
+  revalidatePath(`/${season}`);
+  return {};
+}
+
 export async function saveNextProfile(season: number, _prev: ActionState, formData: FormData): Promise<ActionState> {
   const who = await authorise(season);
   if ("error" in who) return who;
