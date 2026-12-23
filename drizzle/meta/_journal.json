@@ -92,6 +92,13 @@
       "when": 1792951784163,
       "tag": "0012_job_leases",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798010295993,
+      "tag": "0013_seasons",
+      "breakpoints": true
     }
   ]
 }

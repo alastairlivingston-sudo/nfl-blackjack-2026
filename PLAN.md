@@ -12,13 +12,13 @@ fun single-player **"21 Generator"** practice mode using completed 2025 stats.
 ## Locked decisions
 | Area | Decision |
 |---|---|
-| Entries | In-app; app is source of truth. **One lineup per email.** |
+| Entries | In-app; app is source of truth. **One lineup per email per season.** |
 | Auth | **Google OAuth only** (Auth.js / NextAuth v5). Magic-link by email was dropped — no transactional email sender is configured for sign-in. |
 | Database | **Vercel Postgres (Neon)** via the serverless HTTP driver. |
 | Stats source | **Sleeper API** (free, no key) primary; ESPN fallback. |
 | Player picker | **Typeahead from a prebuilt player list — no fuzzy matching.** Picks stored as exact `player_id`. |
-| Lock & reveal | **Single deadline at Week 1 kickoff.** Editable until then, frozen + publicly revealed after. |
-| Win condition | **Exactly 21 wins.** Among valid lineups, only those totalling exactly 21 win; ties → earliest submission. If nobody hits 21, prizes are **raffled** and the board falls back to closest-to-21 ordering for display only. |
+| Lock & reveal | **Single deadline at Week 1 kickoff.** Editable until then, frozen + publicly revealed after. Timing is automatic (Session 15). |
+| Win condition | **Exactly 21 wins.** Among valid lineups, only those totalling exactly 21 win; ties → earliest submission (from 2027: earliest *last change*, Session 15). If nobody hits 21, prizes are **raffled** and the board falls back to closest-to-21 ordering for display only. |
 | Donations | **Optional, never enforced.** JustGiving CTA + a self-attested "I've donated" tracking checkbox; donating **never** gates entry, validity, or prizes. Rules state this plainly (free-draw posture — see Legal posture). |
 | Age | **18+ only.** Entry requires a self-attested "I'm 18 or over" checkbox (`entrants.age_confirmed`), enforced server-side in `saveProfile`. |
 | Legal posture | Run as a **free-to-enter charity prize draw**: no payment is required to enter or win, so it stays outside UK lottery licensing. Branded **"Touchdown Blackjack"** (not "NFL …") with an NFL non-affiliation disclaimer; "NFL" kept only as a factual/nominative reference. Domain/X handle/JustGiving slug are real-world assets to re-point separately. |
@@ -97,6 +97,16 @@ fun single-player **"21 Generator"** practice mode using completed 2025 stats.
 - **Session 14 (feature) — RedZone auto-refresh + player search.** ✅ Two additions, no change to scoring.
   - **RedZone auto-refresh.** Hobby cron is daily-only, so on Sunday afternoons (12:55–20:30 **US Eastern**, `lib/redzone.ts#isRedZoneWindow` — Eastern, not UK, so it survives the two weekends the clocks disagree) an open scoreboard (`app/scoreboard/LiveRefresh.tsx`) POSTs `/api/live-refresh` every 10 minutes and re-reads the page every 2. The route only works after lock and inside the window, and throttles across all viewers with an atomic lease (`job_leases` table, migration `0012`; `queries.ts#claimJobLease`), so at most one Sleeper pull happens per interval however many people are watching. Each pull re-ingests just the **current week** (Sleeper `/state/nfl` → `refreshLiveWeek`) then recomputes the leaderboard and revalidates the scoreboard/player/entrant pages; the daily cron still does the full 18-week sweep for stat corrections. Hidden tabs and the rest of the week cost nothing. Tests: `lib/redzone.test.ts` "RZ1–3", integration "LV1"/"LV2".
   - **Player search ("who picked who?").** `/players` (nav link + scoreboard link) lists every player in a confirmed lineup with the entrants who picked them (`queries.ts#listPickedPlayers`), filtered client-side by the same `searchName` substring match as the entry typeahead; empty search shows the most-picked. Hidden until lock, like every other reveal. Test: integration "PS1".
+
+- **Session 15 (feature) — next-season sign-up and automatic rollover.** ✅ People can sign up for 2027 and start a team while 2026 is still being played, so this year's audience isn't lost; and the switch to 2027 needs nobody to do anything. **On-site only by decision: no emails, no push notifications.**
+  - **Seasons are derived, not configured** (`lib/season.ts`). A season is *live* from its Week 1 kickoff until the next one's; the one after is *next*. Kickoffs live in `season_schedule`, filled by the daily cron from ESPN (`refreshNextKickoff`) once the NFL publishes in May; until then an estimate is used (8pm ET on the Wednesday after Labor Day), and the cron emails admins if it's still an estimate two weeks out. `NFL_SEASON` and `LOCK_AT` are no longer read. The rollover is only a date passing, so there's no job to fail on the night.
+  - **All seasons share `entrants`** via a `season` column (unique per season + email; migration `0013`). Any query not by entrant id must filter on it: next-season rows are private drafts until kickoff. Live-season lineups are always locked, so the old pre-lock `/entry` editor is gone.
+  - **`/[year]`** is sign-up for the next season, redirects to `/scoreboard` once live, then shows that season's final results, so links posted on X never go stale. Sign-ups open 1 December. `NextSeasonCard` promotes it on the home page, scoreboard and `/entry`; each page has a share image.
+  - **Tie-break from 2027:** last time the *set* of players changed (`saveTeam`), not first submission. Complete teams are in automatically; partial ones aren't.
+  - **Player pool:** everyone on a team is now pickable whatever their Sleeper status ("Inactive" was hiding injured starters like Jalen Hurts), and out-of-contract players (`players.free_agent`: active, with news in the past year) are pickable behind an "Include free agents" tick box. Each pick keeps the team it was saved with, so the editor can flag moves (`lib/early.ts`).
+  - **Preview builds no longer run migrations** (`lib/db/migrate.ts`): previews share the live database, so an unmerged branch could change it. The trade-off is that a preview of a branch with a new migration can't load pages that need it until it's merged.
+  - **Still manual each year:** the JustGiving link (`JUSTGIVING_URL`, plus the hardcoded one in `/rules`).
+  - Tests: `lib/season.test.ts` "SS1–3", `lib/early.test.ts` "EN1", integration "E1/E4", "RS1", "SN1", "SN2" (full rollover).
 
 ## Verification
 - **Per session:** acceptance criteria above; scoring engine unit-tested against fixtures; typeahead exercised on mobile viewport.

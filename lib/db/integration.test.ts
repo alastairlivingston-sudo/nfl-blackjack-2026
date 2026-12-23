@@ -14,8 +14,6 @@ import { drizzle } from "drizzle-orm/pglite";
 import * as schema from "./schema";
 import { __setTestDb } from "./client";
 
-// Pin the season the live game scores so currentSeason() is deterministic here.
-process.env.NFL_SEASON = "2026";
 
 let client: PGlite;
 
@@ -35,6 +33,10 @@ before(async () => {
     }
   }
 
+  // Keep 2026 live whenever these run: otherwise the suite would roll over to
+  // 2027 by itself in September 2027. SN2 moves this to test the rollover.
+  await client.exec(`insert into season_schedule (season, kickoff_at) values (2027, '2099-09-01T00:00:00Z')`);
+
   // Minimal player reference data (Sleeper ids as PK, like production).
   await client.exec(`
     insert into players (id, full_name, team, position, active, search_name) values
@@ -50,7 +52,6 @@ before(async () => {
 import {
   upsertEntrantProfile,
   getEntrantByEmail,
-  replacePicks,
   getEnteredEntrants,
   getScoreboard,
   getLineup,
@@ -72,6 +73,13 @@ import {
   listPickablePlayers,
   listPickedPlayers,
   claimJobLease,
+  saveTeam,
+  getDraftPicks,
+  getEntrantPickIds,
+  deleteEntrant,
+  getPlayerPickers,
+  getScoreboardRow,
+  exportEntrants,
 } from "./queries";
 import {
   computeLeaderboard,
@@ -79,8 +87,11 @@ import {
   ingestSeason,
   ingestHistoricalSeason,
   refreshRoster,
+  refreshNextKickoff,
   refreshLiveWeek,
 } from "../jobs/refresh";
+
+const picksOf = (ids: string[], team: string | null = null) => ids.map((playerId) => ({ playerId, team }));
 
 async function seedStat(
   playerId: string,
@@ -100,29 +111,40 @@ async function seedStat(
   );
 }
 
-test("E1/E4: entrant + 5-pick lineup persists and sets submittedAt once", async () => {
-  const e = await upsertEntrantProfile({ email: "a@x.com", displayName: "Al", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
-  await replacePicks(e.id, ["p1", "p2", "p3", "p4", "p5"]);
-  const first = await getEntrantByEmail("a@x.com");
-  assert.ok(first?.submittedAt, "submittedAt set on first confirm");
+test("E1/E4: 0-5 picks save, and the tie-break clock moves only when the players change", async () => {
+  const e = await upsertEntrantProfile({ season: 2026, email: "a@x.com", displayName: "Al", tagConsent: false, ageConfirmed: true });
+  const clock = async () => (await getEntrantByEmail("a@x.com"))!.submittedAt;
 
-  // Editing the lineup must NOT reset the tie-break clock.
+  await saveTeam(e.id, picksOf(["p1", "p2"]));
+  assert.deepEqual(await getEntrantPickIds(e.id), ["p1", "p2"], "a part-finished team saves");
+  assert.equal(await clock(), null, "but isn't entered");
+
+  await saveTeam(e.id, picksOf(["p1", "p2", "p3", "p4", "p5"]));
+  const first = await clock();
+  assert.ok(first, "entered at 5 picks");
+
   await new Promise((r) => setTimeout(r, 5));
-  await replacePicks(e.id, ["p1", "p2", "p3", "p4", "p6"]);
-  const second = await getEntrantByEmail("a@x.com");
-  assert.equal(second?.submittedAt?.getTime(), first?.submittedAt?.getTime(), "submittedAt unchanged on edit");
+  await saveTeam(e.id, picksOf(["p5", "p4", "p3", "p2", "p1"]));
+  assert.deepEqual(await getEntrantPickIds(e.id), ["p5", "p4", "p3", "p2", "p1"], "reordering saves");
+  assert.equal((await clock())!.getTime(), first.getTime(), "and keeps your place");
+
+  await saveTeam(e.id, picksOf(["p1", "p2", "p3", "p4", "p6"]));
+  assert.deepEqual(await getEntrantPickIds(e.id), ["p1", "p2", "p3", "p4", "p6"], "the dropped player is gone");
+  assert.ok((await clock())! > first, "swapping a player restarts the clock");
+
+  await assert.rejects(() => saveTeam(e.id, picksOf(["p1", "p2", "p3", "p4", "p5", "p6"])), /at most 5/);
 });
 
 test("F4: one lineup per email regardless of casing", async () => {
-  const e1 = await upsertEntrantProfile({ email: "Case@X.com", displayName: "First", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
-  const e2 = await upsertEntrantProfile({ email: "case@x.com", displayName: "Second", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
+  const e1 = await upsertEntrantProfile({ season: 2026, email: "Case@X.com", displayName: "First", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
+  const e2 = await upsertEntrantProfile({ season: 2026, email: "case@x.com", displayName: "Second", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
   assert.equal(e1.id, e2.id, "same row reused across casings");
   const found = await getEntrantByEmail("CASE@x.COM");
   assert.equal(found?.displayName, "Second", "lookup is case-insensitive and saw the update");
 });
 
 test("S1: pre-lock entered list shows submitted entrants immediately (no cron needed)", async () => {
-  const entered = await getEnteredEntrants();
+  const entered = await getEnteredEntrants(2026);
   const names = entered.map((e) => e.displayName);
   assert.ok(names.includes("Al"), "submitted entrant appears without any leaderboard compute");
 });
@@ -140,7 +162,7 @@ test("ST3/ST4: stats season isolation + computeLeaderboard ranking", async () =>
   const n = await computeLeaderboard(2026);
   assert.equal(n, 1, "one ranked entrant");
 
-  const board = await getScoreboard();
+  const board = await getScoreboard(2026);
   assert.equal(board.length, 1);
   assert.equal(board[0].totalTd, 21);
   assert.equal(board[0].state, "blackjack");
@@ -200,7 +222,7 @@ test("ST1/ST2/ST3: ingestWeek upserts known players, drops unknown/team rows, co
 });
 
 test("AD2: admin stats count profiles vs confirmed lineups", async () => {
-  const stats = await getAdminStats();
+  const stats = await getAdminStats(2026);
   assert.ok(stats.entrantCount >= 1);
   assert.equal(stats.submittedCount, 1, "only the one entrant with picks is submitted");
 });
@@ -258,13 +280,14 @@ test("ST5: totals sum all four non-passing TD categories, not just rush/rec", as
   await seedStat("p11", 2026, 2, 0, 3, 0, 0); // 5+4+3+3=15, plus p7's 7 => 22 total (bust)
 
   const e = await upsertEntrantProfile({
+    season: 2026,
     email: "st5@x.com",
     displayName: "St5",
     tagConsent: false,
     donationConfirmed: false,
     ageConfirmed: true,
   });
-  await replacePicks(e.id, ["p7", "p8", "p9", "p10", "p11"]);
+  await saveTeam(e.id, picksOf(["p7", "p8", "p9", "p10", "p11"]));
 
   const player = await getPlayer("p7");
   assert.equal(player?.seasonTotal, 7, "rush + rec + return + recovery all counted for one player");
@@ -274,7 +297,7 @@ test("ST5: totals sum all four non-passing TD categories, not just rush/rec", as
   const p7Row = lineup.find((p) => p.playerId === "p7");
   assert.equal(p7Row?.nonPassingTd, 7, "getLineup also sums all four categories");
 
-  const board = await getScoreboard();
+  const board = await getScoreboard(2026);
   const entry = board.find((b) => b.entrantId === e.id);
   assert.equal(entry?.totalTd, 22, "leaderboard total reflects every category, not just rush/rec");
   assert.equal(entry?.state, "bust");
@@ -284,7 +307,7 @@ test("SB1: scoreboard sinks every over-21 lineup (valid or invalid) below the re
   // Fixture rows written straight into the leaderboard so we can cover an
   // invalid lineup that is also over 21 (state "invalid", not "bust").
   const mk = async (email: string, name: string) =>
-    upsertEntrantProfile({ email, displayName: name, tagConsent: false, donationConfirmed: false, ageConfirmed: true });
+    upsertEntrantProfile({ season: 2026, email, displayName: name, tagConsent: false, donationConfirmed: false, ageConfirmed: true });
   const short = await mk("sb-short@x.com", "SbShort");
   const invalidLow = await mk("sb-invlow@x.com", "SbInvalidLow");
   const invalidBust = await mk("sb-invbust@x.com", "SbInvalidBust");
@@ -297,7 +320,7 @@ test("SB1: scoreboard sinks every over-21 lineup (valid or invalid) below the re
       ('${bigBust.id}', 30, 'bust', true, null);
   `);
 
-  const board = await getScoreboard();
+  const board = await getScoreboard(2026);
   const firstBust = board.findIndex((r) => r.totalTd > 21);
   assert.ok(firstBust > 0, "there are non-bust rows ahead of the busts");
   assert.ok(
@@ -473,8 +496,14 @@ test("RS1: refreshRoster is additive — signings/trades land, cut players keep 
   const roster: Record<string, unknown> = {
     p2: { player_id: "p2", full_name: "Bravo Wide", position: "WR", team: "NYG", status: "Active" },
     n1: { player_id: "n1", full_name: "November Wide", position: "WR", team: "WAS", status: "Active" },
-    // Not rostered: has no team, so must not enter the pickable pool.
-    fa1: { player_id: "fa1", full_name: "Foxtrot Free", position: "RB", team: null, status: "Active" },
+    // Out of contract: offered, but flagged so the picker can hide him.
+    fa1: { player_id: "fa1", full_name: "Foxtrot Free", position: "RB", team: null, status: "Active", news_updated: Date.now() },
+    // Long gone, though Sleeper still says "Active".
+    fa2: { player_id: "fa2", full_name: "Golf Gone", position: "RB", team: null, status: "Active", news_updated: Date.now() - 800 * 864e5 },
+    // Injured but on a team: a fine pick for next season.
+    ir1: { player_id: "ir1", full_name: "India Injured", position: "QB", team: "PHI", status: "Inactive" },
+    // Cut, but still around the league.
+    p1: { player_id: "p1", full_name: "Alpha Back", position: "RB", team: null, status: "Active", news_updated: Date.now() },
   };
   // fetchRoster refuses a payload under MIN_ROSTERED (400) so a truncated
   // Sleeper response can never mass-deactivate the pool.
@@ -495,7 +524,8 @@ test("RS1: refreshRoster is additive — signings/trades land, cut players keep 
     globalThis.fetch = realFetch;
   }
 
-  assert.equal(result.rostered, 422, "fa1 (no team) is excluded from the rostered pool");
+  assert.equal(result.rostered, 423, "free agents aren't counted as rostered; injured players on a team are");
+  assert.equal(result.freeAgents, 2, "p1 and fa1, not the long-retired fa2");
   assert.ok(result.added >= 1, "the new signing is added");
   assert.ok(result.deactivated >= 1, "players no longer rostered are flagged");
   const flagged = result.pickedDeactivated.map((p) => p.id);
@@ -508,7 +538,7 @@ test("RS1: refreshRoster is additive — signings/trades land, cut players keep 
   assert.ok(!flagged.includes("n1"), "players still on a roster are not reported");
 
   const rows = await client.query<{ id: string; team: string | null; active: boolean; play_team: string | null }>(
-    `select id, team, active, play_team from players where id in ('p1','p2','n1','h1','fa1') order by id`,
+    `select id, team, active, play_team from players where id in ('p1','p2','n1','h1','fa1','fa2') order by id`,
   );
   const byId = new Map(rows.rows.map((r) => [r.id, r]));
 
@@ -522,7 +552,8 @@ test("RS1: refreshRoster is additive — signings/trades land, cut players keep 
   assert.equal(byId.get("p2")!.active, true);
   assert.equal(byId.get("n1")!.team, "WAS", "a new signing becomes pickable");
   assert.equal(byId.get("h1")!.active, false, "historical-only scorers stay inactive");
-  assert.ok(!byId.has("fa1"), "an unrostered free agent is never inserted");
+  assert.equal(byId.get("fa1")?.active, false, "a free agent is stored but not as rostered");
+  assert.ok(!byId.has("fa2"), "a retired player is never inserted");
 
   // The entrant's saved lineup is intact, cut player and all, and still scores.
   const entrant = (await getEntrantByEmail("a@x.com"))!;
@@ -530,12 +561,12 @@ test("RS1: refreshRoster is additive — signings/trades land, cut players keep 
   assert.equal(lineup.length, 5, "all 5 picks still resolve after the roster churn");
   assert.ok(lineup.some((p) => p.playerId === "p1"), "the cut player is still in the saved lineup");
 
-  // Only rostered players are offered for new picks.
-  const pickable = await listPickablePlayers();
-  const pickableIds = new Set(pickable.map((p) => p.id));
-  assert.ok(pickableIds.has("n1"), "new signing is offerable");
-  assert.ok(!pickableIds.has("p1"), "cut player is not offerable");
-  assert.ok(!pickableIds.has("h1"), "historical-only player is not offerable");
+  // Rostered players are offered normally, free agents flagged for the filter.
+  const pickable = new Map((await listPickablePlayers()).map((p) => [p.id, p]));
+  assert.equal(pickable.get("n1")?.freeAgent, false, "new signing is offered");
+  assert.equal(pickable.get("ir1")?.team, "PHI", "injured player is offered with his team");
+  assert.equal(pickable.get("p1")?.freeAgent, true, "cut player is offered as a free agent");
+  assert.ok(!pickable.has("h1"), "historical-only player is not offered");
 
   // Re-running with the same roster changes nothing.
   globalThis.fetch = async (url: RequestInfo | URL) => {
@@ -581,10 +612,10 @@ test("RS2: a partial Sleeper payload is refused rather than emptying the pool", 
 });
 
 test("PS1: player search lists who picked each player, confirmed lineups only, most-picked first", async () => {
-  const bo = await upsertEntrantProfile({ email: "bo@x.com", displayName: "Bo", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
-  await replacePicks(bo.id, ["p1", "p2", "p3", "p4", "p5"]);
+  const bo = await upsertEntrantProfile({ season: 2026, email: "bo@x.com", displayName: "Bo", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
+  await saveTeam(bo.id, picksOf(["p1", "p2", "p3", "p4", "p5"]));
   // A profile with picks but no confirmation (submitted_at null) must not show.
-  const ghost = await upsertEntrantProfile({ email: "ghost@x.com", displayName: "Ghost", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
+  const ghost = await upsertEntrantProfile({ season: 2026, email: "ghost@x.com", displayName: "Ghost", tagConsent: false, donationConfirmed: false, ageConfirmed: true });
   await client.exec(`insert into picks (id, entrant_id, player_id, slot) values ('ghost-pick', '${ghost.id}', 'p1', 1)`);
 
   const picked = await listPickedPlayers();
@@ -634,7 +665,7 @@ test("LV2: refreshLiveWeek ingests only Sleeper's current week and recomputes th
     );
     assert.equal(res.rows[0]?.rush_td, 2);
     const bo = await getEntrantByEmail("bo@x.com");
-    const row = (await getScoreboard()).find((r) => r.entrantId === bo!.id);
+    const row = (await getScoreboard(2026)).find((r) => r.entrantId === bo!.id);
     assert.ok(row, "leaderboard recomputed to include the new stat");
 
     requested.length = 0;
@@ -644,4 +675,81 @@ test("LV2: refreshLiveWeek ingests only Sleeper's current week and recomputes th
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+async function withEspn<T>(events: object[], fn: () => Promise<T>): Promise<T> {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url: RequestInfo | URL) => {
+    assert.match(String(url), /espn\.com.*dates=2027/);
+    return new Response(JSON.stringify({ events }), { status: 200 });
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
+const storedKickoff = async () =>
+  (await client.query<{ kickoff_at: Date }>(`select kickoff_at from season_schedule where season = 2027`)).rows[0]?.kickoff_at.toISOString();
+
+test("SN1: next season's kickoff is the earliest real Week 1 game, and junk is ignored", async () => {
+  const before = await storedKickoff();
+  const game = (date: string, year = 2027, type = 2, week = 1) => ({ date, season: { year, type }, week: { number: week } });
+
+  assert.equal(await withEspn([], refreshNextKickoff), null, "schedule not published yet");
+  const junk = [game("2026-09-10T00:20Z", 2026), game("2027-08-06T00:00Z", 2027, 1), game("2027-09-17T00:15Z", 2027, 2, 2), game("nope"), game("2027-01-03T18:00Z")];
+  assert.equal(await withEspn(junk, refreshNextKickoff), null);
+  assert.equal(await storedKickoff(), before, "nothing is overwritten without a real schedule");
+
+  await withEspn([game("2027-09-12T17:00Z"), game("2027-09-10T00:20Z"), ...junk], refreshNextKickoff);
+  assert.equal(await storedKickoff(), "2027-09-10T00:20:00.000Z");
+  await client.exec(`update season_schedule set kickoff_at = '2099-09-01T00:00:00Z' where season = 2027`);
+});
+
+test("SN2: 2027 stays private while 2026 is live, then takes over at kickoff and 2026 is archived", async () => {
+  await computeLeaderboard(2026);
+  const board2026 = await getScoreboard(2026);
+  const stats2026 = await getAdminStats(2026);
+  const p4Pickers = (await getPlayerPickers("p4")).length;
+
+  // The same person enters both seasons; someone else only part-finishes 2027.
+  const al = await upsertEntrantProfile({ season: 2027, email: " A@X.com ", displayName: "Al 27", tagConsent: false, ageConfirmed: true });
+  await saveTeam(al.id, picksOf(["p1", "p2", "p3", "p4", "p5"], "SF"));
+  const half = await upsertEntrantProfile({ season: 2027, email: "half@x.com", displayName: "Half", tagConsent: false, ageConfirmed: true });
+  await saveTeam(half.id, picksOf(["p4"]));
+
+  // Before kickoff: nothing about 2027 leaks, and 2026 is untouched.
+  assert.notEqual((await getEntrantByEmail("a@x.com"))!.id, al.id, "email lookup defaults to the live season");
+  await computeLeaderboard(2026);
+  assert.deepEqual(await getScoreboard(2026), board2026);
+  assert.deepEqual(await getAdminStats(2026), stats2026);
+  assert.deepEqual(await getAdminStats(2027), { entrantCount: 2, submittedCount: 1 });
+  assert.equal((await getPlayerPickers("p4")).length, p4Pickers, "2027 picks aren't in 'picked by'");
+  assert.ok(!(await listPickedPlayers()).some((p) => p.pickers.some((e) => e.displayName === "Al 27")));
+  assert.ok(!(await exportEntrants(2026)).some((e) => e.displayName === "Al 27"));
+  await computeLeaderboard(2027); // even if something wrote rows early…
+  assert.equal(await getScoreboardRow(al.id), null, "…a 2027 lineup page doesn't exist yet");
+  assert.equal((await getDraftPicks(al.id))[0].teamAtPick, "SF");
+
+  // Kickoff passes. Nobody does anything.
+  await client.exec(`update season_schedule set kickoff_at = now() - interval '1 minute' where season = 2027`);
+  try {
+    assert.equal((await getEntrantByEmail("a@x.com"))!.id, al.id, "2027 is live");
+    assert.deepEqual((await getEnteredEntrants(2027)).map((e) => e.displayName), ["Al 27"], "full teams are in, partial ones aren't");
+    assert.ok(await getScoreboardRow(al.id), "2027 lineups are public");
+    assert.deepEqual((await getPlayerPickers("p4")).map((e) => e.displayName), ["Al 27"]);
+    assert.equal((await getPlayer("p1"))!.seasonTotal, 0, "player pages start the new season from zero");
+
+    // 2026 keeps its board, and its lineups keep their 2026 totals.
+    assert.deepEqual(await getScoreboard(2026), board2026);
+    const top = board2026[0];
+    const lineup = await getLineup(top.entrantId);
+    assert.equal(lineup.reduce((n, p) => n + p.nonPassingTd, 0), top.totalTd);
+  } finally {
+    await client.exec(`update season_schedule set kickoff_at = '2099-09-01T00:00:00Z' where season = 2027`);
+  }
+
+  await deleteEntrant(2027, "a@x.com");
+  assert.equal(await getEntrantByEmail("a@x.com", 2027), null);
+  assert.ok(await getEntrantByEmail("a@x.com", 2026), "leaving 2027 leaves 2026 alone");
 });

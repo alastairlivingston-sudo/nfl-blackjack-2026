@@ -10,8 +10,9 @@ import {
   refreshRoster,
 } from "@/lib/jobs/refresh";
 import { sendCronFailureAlert } from "@/lib/email";
+import { liveSeason } from "@/lib/season-state";
 import { setFeedbackStatus, deleteGeneratorScore, type FeedbackStatus } from "@/lib/db/queries";
-import { currentSeason, PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
+import { PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
 
 export interface RefreshState {
   error?: string;
@@ -95,6 +96,7 @@ export async function ingestPastSeason(season: number): Promise<IngestSeasonStat
 export interface RosterRefreshState {
   error?: string;
   rostered?: number;
+  freeAgents?: number;
   added?: number;
   deactivated?: number;
   pickedDeactivated?: { id: string; fullName: string }[];
@@ -128,7 +130,7 @@ export async function refreshNow(): Promise<RefreshState> {
   const admin = await requireAdmin();
   console.log(`[admin] ${admin} triggered manual stats refresh`);
 
-  const season = currentSeason();
+  const season = await liveSeason();
   try {
     await ingestSeason(season);
     const entrantCount = await computeLeaderboard(season);

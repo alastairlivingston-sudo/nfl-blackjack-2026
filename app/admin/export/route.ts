@@ -1,6 +1,7 @@
 import { auth } from "@/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { exportEntrants } from "@/lib/db/queries";
+import { liveSeason } from "@/lib/season-state";
 
 // Admin-only CSV export of entrants + their lineups. Email is intentionally
 // excluded (see the /admin "Export entrants" button).
@@ -14,13 +15,18 @@ function toCsv(rows: string[][]): string {
   return rows.map((r) => r.map(csvField).join(",")).join("\r\n");
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await auth();
   if (!isAdminEmail(session?.user?.email)) {
     return new Response("Not authorized", { status: 403 });
   }
 
-  const entrants = await exportEntrants();
+  // Seasons that haven't kicked off are private, even from here.
+  const live = await liveSeason();
+  const season = Number(new URL(request.url).searchParams.get("season") ?? live);
+  if (!Number.isInteger(season) || season > live) return new Response("Unknown season", { status: 400 });
+
+  const entrants = await exportEntrants(season);
 
   const header = [
     "Display name",
@@ -49,7 +55,7 @@ export async function GET() {
   ]);
 
   const csv = toCsv([header, ...rows]);
-  const filename = `entrants-${new Date().toISOString().slice(0, 10)}.csv`;
+  const filename = `entrants-${season}-${new Date().toISOString().slice(0, 10)}.csv`;
 
   return new Response(csv, {
     headers: {

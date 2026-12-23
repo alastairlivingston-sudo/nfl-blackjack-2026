@@ -2,8 +2,7 @@ import { NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
 import { refreshLiveWeek } from "@/lib/jobs/refresh";
 import { claimJobLease } from "@/lib/db/queries";
-import { currentSeason } from "@/lib/season";
-import { isLocked } from "@/lib/lock";
+import { liveSeason } from "@/lib/season-state";
 import { isRedZoneWindow, REDZONE_REFRESH_MS } from "@/lib/redzone";
 
 export const maxDuration = 60;
@@ -17,8 +16,8 @@ export const dynamic = "force-dynamic";
  * Sleeper. Everyone else's ping loses the lease and is a single cheap upsert.
  *
  * Public by design — it takes no input and does at most one bounded refresh
- * per interval however often it's hit, and only inside the RedZone window
- * after lock. Failures log but don't email: the daily cron already alerts, and
+ * per interval however often it's hit, and only inside the RedZone window.
+ * Failures log but don't email: the daily cron already alerts, and
  * a Sleeper outage mid-afternoon would otherwise mail every ten minutes.
  */
 // A minute's slack so a lone viewer polling every 10 minutes doesn't lose the
@@ -26,7 +25,7 @@ export const dynamic = "force-dynamic";
 const LEASE_MS = REDZONE_REFRESH_MS - 60_000;
 
 export async function POST() {
-  if (!isLocked() || !isRedZoneWindow()) {
+  if (!isRedZoneWindow()) {
     return NextResponse.json({ refreshed: false, reason: "outside-window" });
   }
   if (!(await claimJobLease("live-refresh", LEASE_MS))) {
@@ -34,7 +33,7 @@ export async function POST() {
   }
 
   try {
-    const week = await refreshLiveWeek(currentSeason());
+    const week = await refreshLiveWeek(await liveSeason());
     // Route-handler revalidation applies on the next visit, which is the
     // router.refresh() the caller makes as soon as this responds.
     revalidatePath("/scoreboard");

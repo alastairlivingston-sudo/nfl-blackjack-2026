@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { Manrope } from "next/font/google";
 import "./globals.css";
 import { Header, Footer } from "@/design";
+import { liveSeason } from "@/lib/season-state";
 import { AuthNav } from "./AuthNav";
 import { MobileNav } from "./MobileNav";
 import { StaleBuildBanner } from "./StaleBuildBanner";
@@ -14,11 +15,25 @@ const manrope = Manrope({
   display: "swap",
 });
 
+// The signed-in nav already makes every page render per request. Saying so stops
+// the build from trying to prerender them, which would need a database that's
+// reachable and fully migrated (preview builds don't migrate; see lib/db/migrate.ts).
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Touchdown Blackjack",
   description:
-    "Pick 5 NFL players. Chase 21 non-passing touchdowns across the 2026 season. Don't bust.",
+    "Pick 5 NFL players. Chase 21 non-passing touchdowns across the season. Don't bust.",
 };
+
+/** Follows the calendar: /2025 during the 2026 season, /2026 during 2027, and so on. */
+async function LastYearLink({ className }: { className: string }) {
+  return (
+    <Link href={`/${(await liveSeason()) - 1}`} className={className}>
+      Last Year
+    </Link>
+  );
+}
 
 function NavLinks({ stacked }: { stacked?: boolean }) {
   const linkClass = stacked
@@ -32,9 +47,9 @@ function NavLinks({ stacked }: { stacked?: boolean }) {
       <Link href="/players" className={linkClass}>
         Players
       </Link>
-      <Link href="/2025" className={linkClass}>
-        Last Year
-      </Link>
+      <Suspense>
+        <LastYearLink className={linkClass} />
+      </Suspense>
       <Link href="/rules" className={linkClass}>
         Rules
       </Link>

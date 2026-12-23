@@ -8,7 +8,7 @@
  * this script is the offline equivalent, for seeding a fresh DB and for keeping
  * the static fallback from drifting too far. Run with: npm run import:players
  *
- * **Merge, never replace.** Rostered = active QB/RB/WR/TE currently on an NFL
+ * **Merge, never replace.** Rostered = QB/RB/WR/TE currently on an NFL
  * team (anyone who can score a non-passing TD). A player who has since dropped
  * off a roster keeps his entry with `active: false` and a null team, exactly as
  * refreshRoster treats him in the DB — so a lineup saved before a cutdown still
@@ -49,7 +49,7 @@ function readExistingPool(): PoolPlayer[] {
 }
 
 async function main() {
-  const roster = await fetchRoster();
+  const { roster } = await fetchRoster();
   const rosterIds = new Set(roster.map((p) => p.id));
 
   const pool = new Map<string, PoolPlayer>();

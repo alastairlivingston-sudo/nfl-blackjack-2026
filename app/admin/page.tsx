@@ -2,9 +2,9 @@ import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { getAdminStats, getGeneratorLeaderboard, listFeedback, listPlaySeasons } from "@/lib/db/queries";
-import { isLocked, lockAt } from "@/lib/lock";
-import { PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
-import { Badge, Card, CardTitle, CardSubtitle, Container } from "@/design";
+import { FIRST_SEASON, PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
+import { getSeasonState } from "@/lib/season-state";
+import { Card, CardTitle, CardSubtitle, Container } from "@/design";
 import { RefreshButton } from "./RefreshButton";
 import { RosterRefreshButton } from "./RosterRefreshButton";
 import { HistoryBackfill } from "./HistoryBackfill";
@@ -20,9 +20,9 @@ export default async function AdminPage() {
   const session = await auth();
   if (!isAdminEmail(session?.user?.email)) redirect("/");
 
-  const stats = await getAdminStats();
-  const locked = isLocked();
-  const lockTime = lockAt();
+  const { live, next, nextKickoff, kickoffConfirmed } = await getSeasonState();
+  const [stats, nextStats] = await Promise.all([getAdminStats(live), getAdminStats(next)]);
+  const exportable = Array.from({ length: live - FIRST_SEASON + 1 }, (_, i) => live - i);
   const feedbackRows = await listFeedback();
   const [easyScores, hardScores] = await Promise.all([
     getGeneratorLeaderboard("easy"),
@@ -41,20 +41,23 @@ export default async function AdminPage() {
       <Card>
         <CardTitle>Admin</CardTitle>
         <CardSubtitle>
-          {stats.submittedCount} of {stats.entrantCount} profiles have a confirmed lineup.
+          {live} is live: {stats.submittedCount} of {stats.entrantCount} profiles have a full lineup.
         </CardSubtitle>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <Badge>{locked ? "Locked" : "Open"}</Badge>
-          {lockTime ? (
-            <span className="text-xs text-muted">
-              {locked ? "Locked at" : "Locks at"} {lockTime.toISOString()}
-            </span>
-          ) : (
-            <span className="text-xs font-semibold text-warning">
-              ⚠ LOCK_AT is not set — entries will never lock and the scoreboard will never reveal.
-            </span>
-          )}
-        </div>
+      </Card>
+
+      <Card>
+        <CardTitle>{next} sign-ups</CardTitle>
+        <CardSubtitle>
+          {nextStats.entrantCount} signed up, {nextStats.submittedCount} with a full team of 5. Link to
+          share: <span className="text-foreground">/{next}</span>
+        </CardSubtitle>
+        <CardSubtitle className="mt-2">
+          Locks and goes live by itself at {nextKickoff.toISOString().slice(0, 16).replace("T", " ")} UTC
+          {kickoffConfirmed
+            ? " (confirmed)."
+            : " (our estimate; the real kickoff replaces it once the NFL publishes the schedule in May)."}{" "}
+          {live} then moves to /{live}.
+        </CardSubtitle>
       </Card>
 
       <Card>
@@ -113,16 +116,19 @@ export default async function AdminPage() {
       <Card>
         <CardTitle>Export entrants</CardTitle>
         <CardSubtitle>
-          Downloads a CSV of every entrant with a confirmed lineup — display name, social handle,
+          Downloads a CSV of every entrant with a full lineup — display name, social handle,
           consent, donation and age flags, and their 5 picks. Email is not included.
         </CardSubtitle>
-        <div className="mt-3">
-          <a
-            href="/admin/export"
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface-2 px-4 text-sm font-semibold text-foreground transition hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-          >
-            Download CSV
-          </a>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {exportable.map((season) => (
+            <a
+              key={season}
+              href={`/admin/export?season=${season}`}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-border bg-surface-2 px-4 text-sm font-semibold text-foreground transition hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            >
+              Download {season} CSV
+            </a>
+          ))}
         </div>
       </Card>
 

@@ -5,7 +5,9 @@
  */
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "../db/client";
-import { entrants, picks, players, playerWeekStats, playerSeasonTeam, leaderboard } from "../db/schema";
+import { entrants, picks, players, playerWeekStats, playerSeasonTeam, leaderboard, seasonSchedule } from "../db/schema";
+import { fetchWeekOneKickoff } from "../espn";
+import { getSeasonState } from "../season-state";
 import { fetchCurrentRegularWeek, fetchPlayers, fetchRoster, fetchSeasonTeams, fetchWeekStats } from "../sleeper";
 import { PLAY_SEASON } from "../season";
 import { scoreLineup, rankEntrants, type PlayerTotal } from "../scoring/score";
@@ -49,6 +51,8 @@ export async function backfillPlayTeam(): Promise<number> {
 const ROSTER_BATCH = 500;
 
 export interface RosterRefresh {
+  /** Out-of-contract players offered behind the picker\'s filter. */
+  freeAgents: number;
   /** Players on an NFL roster right now — the size of the pickable pool. */
   rostered: number;
   /** Rostered players `players` had never seen before (rookies, new signings). */
@@ -85,7 +89,7 @@ export interface RosterRefresh {
  * Idempotent: re-running with an unchanged roster is a no-op.
  */
 export async function refreshRoster(): Promise<RosterRefresh> {
-  const roster = await fetchRoster(); // throws on a partial payload — see MIN_ROSTERED
+  const { roster, freeAgents } = await fetchRoster(); // throws on a partial payload — see MIN_ROSTERED
   const conn = db();
 
   const known = new Set((await conn.select({ id: players.id }).from(players)).map((r) => r.id));
@@ -111,9 +115,28 @@ export async function refreshRoster(): Promise<RosterRefresh> {
           position: sql`excluded.position`,
           active: sql`excluded.active`,
           searchName: sql`excluded.search_name`,
+          freeAgent: sql`false`,
         },
       });
   }
+
+  // Free agents stay `active: false` with no team; the flag is what offers them.
+  for (let i = 0; i < freeAgents.length; i += ROSTER_BATCH) {
+    await conn
+      .insert(players)
+      .values(freeAgents.slice(i, i + ROSTER_BATCH).map((p) => ({ ...p, team: null, active: false, freeAgent: true })))
+      .onConflictDoUpdate({ target: players.id, set: { freeAgent: sql`true` } });
+  }
+  const freeAgentIds = freeAgents.map((p) => p.id);
+  await conn
+    .update(players)
+    .set({ freeAgent: false })
+    .where(
+      and(
+        eq(players.freeAgent, true),
+        freeAgentIds.length > 0 ? notInArray(players.id, freeAgentIds) : undefined,
+      ),
+    );
 
   const rosterIds = roster.map((p) => p.id);
   const deactivated = await conn
@@ -133,6 +156,7 @@ export async function refreshRoster(): Promise<RosterRefresh> {
 
   return {
     rostered: roster.length,
+    freeAgents: freeAgents.length,
     added: roster.filter((p) => !known.has(p.id)).length,
     deactivated: deactivated.length,
     // A player picked by several entrants comes back once per pick.
@@ -332,7 +356,8 @@ export async function computeLeaderboard(season: number): Promise<number> {
     .from(picks);
   const allEntrants = await conn
     .select({ id: entrants.id, submittedAt: entrants.submittedAt })
-    .from(entrants);
+    .from(entrants)
+    .where(eq(entrants.season, season));
 
   const picksByEntrant = new Map<string, string[]>();
   for (const p of allPicks) {
@@ -381,6 +406,23 @@ export async function computeLeaderboard(season: number): Promise<number> {
     });
 
   return ranked.length;
+}
+
+/**
+ * Pulls next season's real Week 1 kickoff into `season_schedule`, replacing our
+ * estimate once the NFL publishes (mid-May) and following any later change.
+ * Only ever touches a season that hasn't started, so a live or archived season
+ * can't be moved. Returns null while there's no schedule to read.
+ */
+export async function refreshNextKickoff(): Promise<Date | null> {
+  const { next } = await getSeasonState();
+  const kickoffAt = await fetchWeekOneKickoff(next);
+  if (!kickoffAt) return null;
+  await db()
+    .insert(seasonSchedule)
+    .values({ season: next, kickoffAt })
+    .onConflictDoUpdate({ target: seasonSchedule.season, set: { kickoffAt } });
+  return kickoffAt;
 }
 
 function range(start: number, end: number): number[] {
