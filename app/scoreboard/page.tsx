@@ -4,6 +4,7 @@ import { Container, Card, CardTitle, CardSubtitle, StatePill, Badge, type Lineup
 import { getEnteredEntrants, getScoreboard, getStatsRefreshedAt } from "@/lib/db/queries";
 import { isLocked } from "@/lib/lock";
 import { BLACKJACK_TARGET } from "@/lib/scoring/score";
+import { NextSeasonCard } from "../NextSeasonCard";
 import { LiveRefresh } from "./LiveRefresh";
 
 /** Date + time in UK (Europe/London) time, e.g. "3 Jul 2026, 14:05". */
@@ -59,6 +60,8 @@ export default async function ScoreboardPage() {
           </div>
         ) : null}
       </header>
+
+      {locked ? <NextSeasonCard /> : null}
 
       {count === 0 ? (
         <Card>

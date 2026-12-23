@@ -7,7 +7,7 @@ function baseUrl(): string {
 
 export default function sitemap(): MetadataRoute.Sitemap {
   const base = baseUrl();
-  const routes = ["", "/scoreboard", "/players", "/teams", "/play", "/rules", "/privacy", "/feedback", "/login"];
+  const routes = ["", "/scoreboard", "/2027", "/players", "/teams", "/play", "/rules", "/privacy", "/feedback", "/login"];
   return routes.map((route) => ({
     url: `${base}${route}`,
     lastModified: new Date(),

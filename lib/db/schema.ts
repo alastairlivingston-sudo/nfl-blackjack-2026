@@ -5,6 +5,7 @@ import {
   boolean,
   timestamp,
   smallint,
+  jsonb,
   primaryKey,
   unique,
 } from "drizzle-orm/pg-core";
@@ -59,6 +60,35 @@ export const picks = pgTable(
     slot: smallint("slot").notNull(), // 1..5, display order only
   },
   (t) => [unique("picks_entrant_player_unique").on(t.entrantId, t.playerId)],
+);
+
+/** One pick in an early team, with the player's team at the time it was saved. */
+export interface EarlyPick {
+  playerId: string;
+  team: string | null;
+}
+
+/**
+ * Early sign-ups for a future season (PLAN.md Session 15). Kept apart from
+ * `entrants`/`picks` because those have no season column: they *are* the live
+ * game, so a 2027 team must never be readable by 2026 scoring. Picks live on
+ * the row as JSON (0-5 of them, in slot order) so a save is one atomic write.
+ */
+export const earlyEntries = pgTable(
+  "early_entries",
+  {
+    id: text("id").primaryKey(),
+    season: smallint("season").notNull(),
+    email: text("email").notNull(), // normalised, see queries.ts#normalizeEmail
+    displayName: text("display_name").notNull(),
+    ageConfirmed: boolean("age_confirmed").notNull().default(false),
+    picks: jsonb("picks").$type<EarlyPick[]>().notNull().default([]),
+    // Tie-break clock from 2027 on: the last time the *set* of players changed.
+    // Null until something is picked.
+    picksChangedAt: timestamp("picks_changed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [unique("early_entries_season_email_unique").on(t.season, t.email)],
 );
 
 /**

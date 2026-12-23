@@ -6,7 +6,7 @@
  */
 import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
 import { db } from "./client";
-import { entrants, feedback, generatorScores, jobLeases, leaderboard, loginAttempts, picks, players, playerWeekStats, playerSeasonTeam } from "./schema";
+import { earlyEntries, entrants, feedback, generatorScores, jobLeases, leaderboard, loginAttempts, picks, players, playerWeekStats, playerSeasonTeam, type EarlyPick } from "./schema";
 import { currentSeason } from "../season";
 import { BLACKJACK_TARGET } from "../scoring/score";
 
@@ -586,6 +586,65 @@ export interface EntrantExportRow {
   submittedAt: Date | null;
   createdAt: Date;
   picks: string[]; // player full names, slot order
+}
+
+export type EarlyEntry = typeof earlyEntries.$inferSelect;
+
+/** Someone's early sign-up for a future season, or null (PLAN.md Session 15). */
+export async function getEarlyEntry(season: number, email: string): Promise<EarlyEntry | null> {
+  const [row] = await db()
+    .select()
+    .from(earlyEntries)
+    .where(and(eq(earlyEntries.season, season), eq(earlyEntries.email, normalizeEmail(email))));
+  return row ?? null;
+}
+
+/** Creates the sign-up, or updates its details. Never touches picks. */
+export async function upsertEarlyEntry(input: {
+  season: number;
+  email: string;
+  displayName: string;
+  ageConfirmed: boolean;
+}): Promise<void> {
+  const { displayName, ageConfirmed } = input;
+  await db()
+    .insert(earlyEntries)
+    .values({ id: crypto.randomUUID(), ...input, email: normalizeEmail(input.email) })
+    .onConflictDoUpdate({
+      target: [earlyEntries.season, earlyEntries.email],
+      set: { displayName, ageConfirmed },
+    });
+}
+
+/**
+ * Saves 0-5 picks. The tie-break clock restarts only when the set of players
+ * changes, so re-saving or reordering the same team doesn't cost anyone their
+ * place. The team snapshot is always refreshed: saving acknowledges any move.
+ */
+export async function saveEarlyPicks(entry: EarlyEntry, next: EarlyPick[]): Promise<void> {
+  const before = new Set(entry.picks.map((p) => p.playerId));
+  const same = before.size === next.length && next.every((p) => before.has(p.playerId));
+  await db()
+    .update(earlyEntries)
+    .set({ picks: next, ...(same ? {} : { picksChangedAt: next.length > 0 ? new Date() : null }) })
+    .where(eq(earlyEntries.id, entry.id));
+}
+
+export async function deleteEarlyEntry(season: number, email: string): Promise<void> {
+  await db()
+    .delete(earlyEntries)
+    .where(and(eq(earlyEntries.season, season), eq(earlyEntries.email, normalizeEmail(email))));
+}
+
+export async function getEarlyEntryStats(season: number): Promise<{ signedUp: number; complete: number }> {
+  const [row] = await db()
+    .select({
+      signedUp: sql<number>`count(*)`,
+      complete: sql<number>`count(*) filter (where jsonb_array_length(${earlyEntries.picks}) = 5)`,
+    })
+    .from(earlyEntries)
+    .where(eq(earlyEntries.season, season));
+  return { signedUp: Number(row.signedUp), complete: Number(row.complete) };
 }
 
 /**

@@ -1,9 +1,9 @@
 import { redirect } from "next/navigation";
 import { auth } from "@/auth";
 import { isAdminEmail } from "@/lib/admin";
-import { getAdminStats, getGeneratorLeaderboard, listFeedback, listPlaySeasons } from "@/lib/db/queries";
+import { getAdminStats, getEarlyEntryStats, getGeneratorLeaderboard, listFeedback, listPlaySeasons } from "@/lib/db/queries";
 import { isLocked, lockAt } from "@/lib/lock";
-import { PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
+import { NEXT_SEASON, PLAY_SEASON, PLAY_SEASON_MIN } from "@/lib/season";
 import { Badge, Card, CardTitle, CardSubtitle, Container } from "@/design";
 import { RefreshButton } from "./RefreshButton";
 import { RosterRefreshButton } from "./RosterRefreshButton";
@@ -21,6 +21,7 @@ export default async function AdminPage() {
   if (!isAdminEmail(session?.user?.email)) redirect("/");
 
   const stats = await getAdminStats();
+  const early = await getEarlyEntryStats(NEXT_SEASON);
   const locked = isLocked();
   const lockTime = lockAt();
   const feedbackRows = await listFeedback();
@@ -55,6 +56,14 @@ export default async function AdminPage() {
             </span>
           )}
         </div>
+      </Card>
+
+      <Card>
+        <CardTitle>{NEXT_SEASON} early sign-ups</CardTitle>
+        <CardSubtitle>
+          {early.signedUp} signed up, {early.complete} with a full team of 5. Link to share:{" "}
+          <span className="text-foreground">/2027</span>
+        </CardSubtitle>
       </Card>
 
       <Card>

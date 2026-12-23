@@ -72,6 +72,11 @@ import {
   listPickablePlayers,
   listPickedPlayers,
   claimJobLease,
+  getEarlyEntry,
+  getEarlyEntryStats,
+  upsertEarlyEntry,
+  saveEarlyPicks,
+  deleteEarlyEntry,
 } from "./queries";
 import {
   computeLeaderboard,
@@ -644,4 +649,50 @@ test("LV2: refreshLiveWeek ingests only Sleeper's current week and recomputes th
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("EN2: early sign-up is one per email+season, and the tie-break clock moves only when the players change", async () => {
+  const signUp = (displayName: string) =>
+    upsertEarlyEntry({ season: 2027, email: " Early@X.com ", displayName, ageConfirmed: true });
+  const pick = (...ids: string[]) => ids.map((playerId) => ({ playerId, team: "SF" }));
+  const get = async () => (await getEarlyEntry(2027, "early@x.com"))!;
+
+  await signUp("Early");
+  assert.equal((await get()).picksChangedAt, null, "no clock until something is picked");
+
+  await saveEarlyPicks(await get(), pick("p1", "p2"));
+  assert.deepEqual(await getEarlyEntryStats(2027), { signedUp: 1, complete: 0 }, "partial team saves");
+
+  await saveEarlyPicks(await get(), pick("p1", "p2", "p3", "p4", "p5"));
+  const first = (await get()).picksChangedAt!;
+  await new Promise((r) => setTimeout(r, 5));
+
+  await saveEarlyPicks(await get(), pick("p5", "p4", "p3", "p2", "p1"));
+  await signUp("Renamed");
+  const same = await get();
+  assert.equal(same.picksChangedAt!.getTime(), first.getTime(), "reorder/rename keeps your place");
+  assert.equal(same.displayName, "Renamed");
+  assert.equal(same.picks.length, 5, "updating details leaves picks alone");
+
+  await saveEarlyPicks(same, pick("p6", "p4", "p3", "p2", "p1"));
+  assert.ok((await get()).picksChangedAt! > first, "swapping a player restarts the clock");
+  assert.deepEqual(await getEarlyEntryStats(2027), { signedUp: 1, complete: 1 });
+});
+
+test("EN3: early teams never leak into the live game", async () => {
+  const before = await getAdminStats();
+  const entered = (await getEnteredEntrants()).length;
+  const scored = await computeLeaderboard(2026);
+  await upsertEarlyEntry({ season: 2027, email: "only2027@x.com", displayName: "Next", ageConfirmed: true });
+  await saveEarlyPicks(
+    (await getEarlyEntry(2027, "only2027@x.com"))!,
+    ["p1", "p2", "p3", "p4", "p5"].map((playerId) => ({ playerId, team: null })),
+  );
+  assert.deepEqual(await getAdminStats(), before);
+  assert.equal((await getEnteredEntrants()).length, entered);
+  assert.equal(await computeLeaderboard(2026), scored);
+  assert.equal(await getEntrantByEmail("only2027@x.com"), null);
+
+  await deleteEarlyEntry(2027, "only2027@x.com");
+  assert.equal(await getEarlyEntry(2027, "only2027@x.com"), null, "people can remove themselves");
 });

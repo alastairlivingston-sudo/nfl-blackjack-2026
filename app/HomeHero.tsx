@@ -1,14 +1,17 @@
 import Link from "next/link";
 import { Button, Card, CardTitle, CardSubtitle, PlayerRow, ScoreMeter, StatePill } from "@/design";
 import { auth } from "@/auth";
-import { getEntrantByEmail, getEntrantPickIds, getLineup } from "@/lib/db/queries";
+import { getEarlyEntry, getEntrantByEmail, getEntrantPickIds, getLineup } from "@/lib/db/queries";
 import { isLocked } from "@/lib/lock";
+import { NEXT_SEASON } from "@/lib/season";
+import { NextSeasonCard } from "./NextSeasonCard";
 
 /**
  * Marketing hero shown to signed-out visitors (and as the Suspense fallback so
  * the page still paints instantly before the personalized version streams in).
  */
 export function SignedOutHero() {
+  const locked = isLocked();
   return (
     <>
       <section className="text-center">
@@ -20,16 +23,27 @@ export function SignedOutHero() {
           Draft five NFL players and add up their non-passing touchdowns across weeks 1&ndash;18. Hit
           exactly 21 for blackjack &mdash; go over and you&apos;re out.
         </p>
-        <div className="mt-6 flex justify-center gap-3">
-          <Link href="/entry">
-            <Button size="lg">Sign up &amp; enter</Button>
-          </Link>
+        <div className="mt-6 flex flex-wrap justify-center gap-3">
+          {locked ? (
+            <Link href="/2027">
+              <Button size="lg">Start your {NEXT_SEASON} team</Button>
+            </Link>
+          ) : (
+            <Link href="/entry">
+              <Button size="lg">Sign up &amp; enter</Button>
+            </Link>
+          )}
           <Link href="/scoreboard">
             <Button size="lg" variant="secondary">
               View scoreboard
             </Button>
           </Link>
         </div>
+        {locked ? (
+          <p className="mt-3 text-sm text-muted">
+            2026 entries are closed, but {NEXT_SEASON} sign-ups are open now.
+          </p>
+        ) : null}
       </section>
 
       {/* Example scored lineup — showcases the components (marketing; signed-out only) */}
@@ -89,10 +103,27 @@ export async function HomeHero() {
   if (!email) return <SignedOutHero />;
 
   const entrant = await getEntrantByEmail(email);
+  const locked = isLocked();
+  const early = locked ? await getEarlyEntry(NEXT_SEASON, email) : null;
+  const nextSeason = locked ? (
+    <NextSeasonCard className="mt-4" early={early ? { picked: early.picks.length } : undefined} />
+  ) : null;
   const greeting = entrant?.displayName ?? session.user?.name ?? "you";
 
   // No entry yet — nudge them to set one up, then play.
   if (!entrant) {
+    if (locked) {
+      return (
+        <>
+          <PersonalHero
+            title={`Welcome, ${early?.displayName ?? greeting}`}
+            subtitle="2026 entries are closed. Follow along on the scoreboard, or play the 21 Generator."
+            primary={{ href: "/play", label: "🎲 Play the 21 Generator" }}
+          />
+          {nextSeason}
+        </>
+      );
+    }
     return (
       <PersonalHero
         title={`Welcome, ${greeting}`}
@@ -102,7 +133,6 @@ export async function HomeHero() {
     );
   }
 
-  const locked = isLocked();
   const submitted = Boolean(entrant.submittedAt);
   const pickIds = await getEntrantPickIds(entrant.id);
   const lineup = submitted ? await getLineup(entrant.id) : [];
@@ -114,28 +144,31 @@ export async function HomeHero() {
     : `You've started your entry — ${pickIds.length} of 5 picked. Finish before Week 1 to be in.`;
 
   return (
-    <PersonalHero
-      title={`Welcome back, ${entrant.displayName}`}
-      subtitle={subtitle}
-      primary={
-        submitted
-          ? { href: "/play", label: "🎲 Play the 21 Generator" }
-          : { href: "/entry", label: "Finish your entry" }
-      }
-      secondary={
-        submitted
-          ? { href: "/entry", label: locked ? "View entry" : "Edit entry" }
-          : { href: "/play", label: "🎲 Play the 21 Generator" }
-      }
-    >
-      {lineup.length > 0 ? (
-        <div className="mt-4 space-y-2 text-left">
-          {lineup.map((p) => (
-            <PlayerRow key={p.playerId} name={p.fullName} team={p.team ?? "FA"} position={p.position} />
-          ))}
-        </div>
-      ) : null}
-    </PersonalHero>
+    <>
+      <PersonalHero
+        title={`Welcome back, ${entrant.displayName}`}
+        subtitle={subtitle}
+        primary={
+          submitted
+            ? { href: "/play", label: "🎲 Play the 21 Generator" }
+            : { href: "/entry", label: "Finish your entry" }
+        }
+        secondary={
+          submitted
+            ? { href: "/entry", label: locked ? "View entry" : "Edit entry" }
+            : { href: "/play", label: "🎲 Play the 21 Generator" }
+        }
+      >
+        {lineup.length > 0 ? (
+          <div className="mt-4 space-y-2 text-left">
+            {lineup.map((p) => (
+              <PlayerRow key={p.playerId} name={p.fullName} team={p.team ?? "FA"} position={p.position} />
+            ))}
+          </div>
+        ) : null}
+      </PersonalHero>
+      {nextSeason}
+    </>
   );
 }
 

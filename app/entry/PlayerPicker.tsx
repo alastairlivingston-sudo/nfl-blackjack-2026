@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { Button, Card, CardTitle, CardSubtitle, Input, PlayerRow } from "@/design";
-import { saveLineup } from "./actions";
+import { saveLineup, type ActionState } from "./actions";
 
 /** A player as shown in a lineup row — all the picker needs to render one. */
 export interface PickedPlayer {
@@ -10,6 +10,8 @@ export interface PickedPlayer {
   fullName: string;
   team: string | null;
   position: string;
+  /** Optional heads-up under the row, e.g. "Traded: was DAL when you picked". */
+  note?: string;
 }
 
 interface PlayerOption extends PickedPlayer {
@@ -18,7 +20,20 @@ interface PlayerOption extends PickedPlayer {
   active?: boolean;
 }
 
-export function PlayerPicker({ initialPlayers }: { initialPlayers: PickedPlayer[] }) {
+export function PlayerPicker({
+  initialPlayers,
+  save = saveLineup,
+  title = "Your lineup",
+  subtitle = "Pick exactly 5 players. Hit exactly 21 non-passing TDs for blackjack.",
+  allowPartial = false,
+}: {
+  initialPlayers: PickedPlayer[];
+  save?: (playerIds: string[]) => Promise<ActionState>;
+  title?: string;
+  subtitle?: string;
+  /** Let people save fewer than 5 and come back to finish. */
+  allowPartial?: boolean;
+}) {
   const [players, setPlayers] = useState<PlayerOption[]>([]);
   const [selected, setSelected] = useState<PickedPlayer[]>(initialPlayers);
   const [query, setQuery] = useState("");
@@ -61,43 +76,48 @@ export function PlayerPicker({ initialPlayers }: { initialPlayers: PickedPlayer[
     if (selected.length >= 5) return;
     setSelected((prev) => [...prev, player]);
     setQuery("");
+    setSaved(false);
   }
 
   function removePlayer(id: string) {
     setSelected((prev) => prev.filter((p) => p.id !== id));
+    setSaved(false);
   }
 
   function handleSubmit() {
     setError(undefined);
     setSaved(false);
     startTransition(async () => {
-      const result = await saveLineup(selected.map((p) => p.id));
+      const result = await save(selected.map((p) => p.id));
       if (result.error) {
         setError(result.error);
       } else {
         setSaved(true);
+        setSelected((prev) => prev.map((p) => ({ ...p, note: undefined })));
       }
     });
   }
 
   return (
     <Card>
-      <CardTitle>Your lineup</CardTitle>
-      <CardSubtitle>Pick exactly 5 players. Hit exactly 21 non-passing TDs for blackjack.</CardSubtitle>
+      <CardTitle>{title}</CardTitle>
+      <CardSubtitle>{subtitle}</CardSubtitle>
 
       <div className="mt-4 space-y-2">
         {selected.map((p) => (
-          <PlayerRow
-            key={p.id}
-            name={p.fullName}
-            team={p.team ?? "FA"}
-            position={p.position}
-            trailing={
-              <Button variant="ghost" size="sm" onClick={() => removePlayer(p.id)}>
-                Remove
-              </Button>
-            }
-          />
+          <div key={p.id}>
+            <PlayerRow
+              name={p.fullName}
+              team={p.team ?? "FA"}
+              position={p.position}
+              trailing={
+                <Button variant="ghost" size="sm" onClick={() => removePlayer(p.id)}>
+                  Remove
+                </Button>
+              }
+            />
+            {p.note ? <p className="mt-1 px-1 text-xs text-warning">{p.note}</p> : null}
+          </div>
         ))}
       </div>
 
@@ -121,10 +141,10 @@ export function PlayerPicker({ initialPlayers }: { initialPlayers: PickedPlayer[
       ) : null}
 
       {error ? <p className="mt-3 text-sm text-danger">{error}</p> : null}
-      {saved ? <p className="mt-3 text-sm text-success">Lineup saved.</p> : null}
+      {saved ? <p className="mt-3 text-sm text-success">{selected.length === 5 ? "Lineup saved." : `Saved — ${selected.length} of 5 picked.`}</p> : null}
 
-      <Button className="mt-4" disabled={selected.length !== 5 || pending} onClick={handleSubmit}>
-        {pending ? "Saving…" : "Save lineup"}
+      <Button className="mt-4" disabled={(!allowPartial && selected.length !== 5) || pending} onClick={handleSubmit}>
+        {pending ? "Saving…" : selected.length === 5 || !allowPartial ? "Save lineup" : "Save for now"}
       </Button>
     </Card>
   );

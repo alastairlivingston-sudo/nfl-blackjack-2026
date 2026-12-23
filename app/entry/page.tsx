@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { Card, CardTitle, CardSubtitle, Container, PlayerRow } from "@/design";
 import { getEntrantByEmail, getEntrantPickIds, getLineup, getPlayersByIds } from "@/lib/db/queries";
 import { isLocked } from "@/lib/lock";
+import { NextSeasonCard } from "../NextSeasonCard";
 import { ProfileForm } from "./ProfileForm";
 import { PlayerPicker } from "./PlayerPicker";
 import { SignOutButton } from "./SignOutButton";
@@ -26,6 +27,7 @@ export default async function EntryPage() {
             <CardTitle>Entries are closed</CardTitle>
             <CardSubtitle>Week 1 has kicked off and you didn&apos;t submit a lineup.</CardSubtitle>
           </Card>
+          <NextSeasonCard />
         </Container>
       );
     }
@@ -44,6 +46,7 @@ export default async function EntryPage() {
             <PlayerRow key={p.playerId} name={p.fullName} team={p.team ?? "FA"} position={p.position} />
           ))}
         </div>
+        <NextSeasonCard />
       </Container>
     );
   }
