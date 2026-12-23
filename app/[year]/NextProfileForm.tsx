@@ -11,7 +11,7 @@ interface Details {
   ageConfirmed: boolean;
 }
 
-/** Sign-up details. Prefilled from last season's entry, so returning players just tap the button. */
+/** Details for people new to the game, and for editing after sign-up. Returning players get JoinButton instead. */
 export function NextProfileForm({
   season,
   initial,

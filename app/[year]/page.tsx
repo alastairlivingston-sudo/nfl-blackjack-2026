@@ -11,7 +11,8 @@ import { PlayerPicker } from "../entry/PlayerPicker";
 import { signInForNextSeason } from "../login/actions";
 import { GoogleSignIn } from "../login/GoogleSignIn";
 import { ScoreboardList } from "../scoreboard/ScoreboardList";
-import { saveNextProfile, saveNextTeam } from "./actions";
+import { joinNextSeason, saveNextProfile, saveNextTeam } from "./actions";
+import { JoinButton } from "./JoinButton";
 import { NextProfileForm } from "./NextProfileForm";
 import { RemoveEntryButton } from "./RemoveEntryButton";
 
@@ -110,7 +111,7 @@ async function SignUp({ state }: { state: SeasonState }) {
         <Card>
           <CardTitle>Sign up for {next}</CardTitle>
           <CardSubtitle>
-            Use your Google account. If you played this year, use the same one and your details carry over.
+            Use your Google account. If you played this year, use the same one and there&apos;s nothing to fill in.
           </CardSubtitle>
           <GoogleSignIn action={signInForNextSeason} path={`/${next}`} />
         </Card>
@@ -124,16 +125,20 @@ async function SignUp({ state }: { state: SeasonState }) {
     const previous = await getEntrantByEmail(email, live);
     return (
       <>
-        <NextProfileForm
-          season={next}
-          save={saveNextProfile.bind(null, next)}
-          initial={{
-            displayName: (previous?.displayName ?? session.user?.name ?? "").slice(0, 60),
-            socialHandle: previous?.socialHandle ?? "",
-            tagConsent: previous?.tagConsent ?? false,
-            ageConfirmed: previous?.ageConfirmed ?? false,
-          }}
-        />
+        {previous?.ageConfirmed ? (
+          <JoinButton season={next} displayName={previous.displayName} join={joinNextSeason.bind(null, next)} />
+        ) : (
+          <NextProfileForm
+            season={next}
+            save={saveNextProfile.bind(null, next)}
+            initial={{
+              displayName: (previous?.displayName ?? session.user?.name ?? "").slice(0, 60),
+              socialHandle: previous?.socialHandle ?? "",
+              tagConsent: previous?.tagConsent ?? false,
+              ageConfirmed: previous?.ageConfirmed ?? false,
+            }}
+          />
+        )}
         <HowItWorks state={state} />
       </>
     );
@@ -148,17 +153,22 @@ async function SignUp({ state }: { state: SeasonState }) {
         subtitle="You're signed up. Save as many players as you like now, and change them any time before kickoff."
       />
       <HowItWorks state={state} />
-      <NextProfileForm
-        season={next}
-        signedUp
-        save={saveNextProfile.bind(null, next)}
-        initial={{
-          displayName: entrant.displayName,
-          socialHandle: entrant.socialHandle ?? "",
-          tagConsent: entrant.tagConsent,
-          ageConfirmed: entrant.ageConfirmed,
-        }}
-      />
+      <details>
+        <summary className="cursor-pointer text-sm text-muted">Edit my details</summary>
+        <div className="mt-3">
+          <NextProfileForm
+            season={next}
+            signedUp
+            save={saveNextProfile.bind(null, next)}
+            initial={{
+              displayName: entrant.displayName,
+              socialHandle: entrant.socialHandle ?? "",
+              tagConsent: entrant.tagConsent,
+              ageConfirmed: entrant.ageConfirmed,
+            }}
+          />
+        </div>
+      </details>
       <RemoveEntryButton season={next} />
     </>
   );
