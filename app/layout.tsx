@@ -15,6 +15,11 @@ const manrope = Manrope({
   display: "swap",
 });
 
+// The signed-in nav already makes every page render per request. Saying so stops
+// the build from trying to prerender them, which would need a database that's
+// reachable and fully migrated (preview builds don't migrate; see lib/db/migrate.ts).
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "Touchdown Blackjack",
   description:
