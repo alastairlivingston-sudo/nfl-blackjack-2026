@@ -88,6 +88,7 @@ type RawDumpPlayer = {
   fantasy_positions?: string[] | null;
   team?: string | null;
   status?: string | null;
+  news_updated?: number | null;
 };
 
 /**
@@ -150,25 +151,41 @@ export async function fetchPlayers(): Promise<DumpPlayer[]> {
 }
 
 /**
- * The pickable pool as it stands *today*: active QB/RB/WR/TE currently on an
- * NFL roster (anyone who can score a non-passing TD). This is the live view
+ * Out-of-contract players worth offering: Sleeper still calls them active and
+ * there's been news on them in the past year. `status` alone isn't enough —
+ * it also says "Active" for some 1,700 players long out of the league.
+ */
+const FREE_AGENT_NEWS_MS = 365 * 24 * 60 * 60 * 1000;
+
+function isFreeAgent(p: RawDumpPlayer, now: number): boolean {
+  return !p.team && p.status === "Active" && (p.news_updated ?? 0) > now - FREE_AGENT_NEWS_MS;
+}
+
+/**
+ * The pickable pool as it stands *today*: every QB/RB/WR/TE carried by an NFL
+ * team, plus current free agents. Someone's Sleeper `status` doesn't matter if
+ * they have a team: "Inactive" is mostly injured starters (Jalen Hurts, Dec
+ * 2026), who are perfectly good picks for next season. This is the live view
  * that moves with signings, trades and cutdowns — `refreshRoster` upserts it
  * into `players` nightly, so it must never return a partial list (see
  * MIN_ROSTERED). Sorted by name so callers can write it out deterministically.
  */
-export async function fetchRoster(): Promise<RosterPlayer[]> {
+export async function fetchRoster(): Promise<{ roster: RosterPlayer[]; freeAgents: DumpPlayer[] }> {
   const roster: RosterPlayer[] = [];
+  const freeAgents: DumpPlayer[] = [];
+  const now = Date.now();
   for (const raw of await fetchDump()) {
-    if (!raw.team || raw.status !== "Active") continue;
     const p = toDumpPlayer(raw);
-    if (p) roster.push({ ...p, team: raw.team });
+    if (!p) continue;
+    if (raw.team) roster.push({ ...p, team: raw.team });
+    else if (isFreeAgent(raw, now)) freeAgents.push(p);
   }
   if (roster.length < MIN_ROSTERED) {
     throw new Error(
       `Only found ${roster.length} rostered players (expected >= ${MIN_ROSTERED}) — Sleeper response looks partial. Aborting before touching the pickable pool.`,
     );
   }
-  return roster.sort((a, b) => a.fullName.localeCompare(b.fullName));
+  return { roster: roster.sort((a, b) => a.fullName.localeCompare(b.fullName)), freeAgents };
 }
 
 const SLEEPER_GRAPHQL = "https://sleeper.com/graphql";

@@ -5,7 +5,6 @@ import {
   boolean,
   timestamp,
   smallint,
-  jsonb,
   primaryKey,
   unique,
 } from "drizzle-orm/pg-core";
@@ -21,6 +20,8 @@ export const players = pgTable("players", {
   team: text("team"), // null = free agent; still pickable — current roster, re-imported each live season
   position: text("position").notNull(), // QB | RB | WR | TE
   active: boolean("active").notNull().default(true),
+  // Out of contract but still around the league: pickable, hidden behind a filter.
+  freeAgent: boolean("free_agent").notNull().default(false),
   searchName: text("search_name").notNull(), // lowercased, for client-side typeahead filtering
   // Frozen team-as-of the 2025 season (the 21 Generator's PLAY_SEASON). `team`
   // above is overwritten on every live-season re-import, so without this a
@@ -32,20 +33,25 @@ export const players = pgTable("players", {
 });
 
 /**
- * One row = one account = one lineup (locked decision: one lineup per email).
+ * One row = one lineup: one per email per season. Every season's entrants live
+ * here side by side, so any query that isn't by entrant id must filter on
+ * `season` — next season's rows are private drafts until it kicks off.
  */
 export const entrants = pgTable("entrants", {
   id: text("id").primaryKey(), // cuid
-  email: text("email").notNull().unique(),
+  season: smallint("season").notNull().default(2026), // default only covers rows from before the column existed
+  email: text("email").notNull(), // normalised, see queries.ts#normalizeEmail
   displayName: text("display_name").notNull(),
   socialHandle: text("social_handle"),
   tagConsent: boolean("tag_consent").notNull().default(false),
   donationConfirmed: boolean("donation_confirmed").notNull().default(false), // self-attested, optional; tracking only — never gates entry or prizes
   ageConfirmed: boolean("age_confirmed").notNull().default(false), // self-attested 18+, required to enter
   sleeperHandle: text("sleeper_handle"),
-  submittedAt: timestamp("submitted_at", { withTimezone: true }), // set once all 5 picks are confirmed
+  // Tie-break clock; null until the lineup has 5 picks. 2026: first confirmed.
+  // 2027 on: last time the set of players changed (queries.ts#saveTeam).
+  submittedAt: timestamp("submitted_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [unique("entrants_season_email_unique").on(t.season, t.email)]);
 
 export const picks = pgTable(
   "picks",
@@ -58,37 +64,9 @@ export const picks = pgTable(
       .notNull()
       .references(() => players.id),
     slot: smallint("slot").notNull(), // 1..5, display order only
+    teamAtPick: text("team_at_pick"), // player's team when saved, to flag moves since; null for 2026
   },
   (t) => [unique("picks_entrant_player_unique").on(t.entrantId, t.playerId)],
-);
-
-/** One pick in an early team, with the player's team at the time it was saved. */
-export interface EarlyPick {
-  playerId: string;
-  team: string | null;
-}
-
-/**
- * Early sign-ups for a future season (PLAN.md Session 15). Kept apart from
- * `entrants`/`picks` because those have no season column: they *are* the live
- * game, so a 2027 team must never be readable by 2026 scoring. Picks live on
- * the row as JSON (0-5 of them, in slot order) so a save is one atomic write.
- */
-export const earlyEntries = pgTable(
-  "early_entries",
-  {
-    id: text("id").primaryKey(),
-    season: smallint("season").notNull(),
-    email: text("email").notNull(), // normalised, see queries.ts#normalizeEmail
-    displayName: text("display_name").notNull(),
-    ageConfirmed: boolean("age_confirmed").notNull().default(false),
-    picks: jsonb("picks").$type<EarlyPick[]>().notNull().default([]),
-    // Tie-break clock from 2027 on: the last time the *set* of players changed.
-    // Null until something is picked.
-    picksChangedAt: timestamp("picks_changed_at", { withTimezone: true }),
-    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  },
-  (t) => [unique("early_entries_season_email_unique").on(t.season, t.email)],
 );
 
 /**
@@ -255,4 +233,14 @@ export const feedback = pgTable("feedback", {
 export const jobLeases = pgTable("job_leases", {
   name: text("name").primaryKey(),
   claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+});
+
+/**
+ * Real Week 1 kickoffs, filled in by the daily cron once the NFL publishes
+ * them. Decides when a season locks and goes live (lib/season.ts); a missing
+ * row just means we're still on the estimate.
+ */
+export const seasonSchedule = pgTable("season_schedule", {
+  season: smallint("season").primaryKey(),
+  kickoffAt: timestamp("kickoff_at", { withTimezone: true }).notNull(),
 });

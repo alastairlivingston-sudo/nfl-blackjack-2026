@@ -75,7 +75,7 @@ async function withDump<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 test("SL1: fetchRoster falls back to fantasy_positions for two-way players and fullbacks", async () => {
-  const roster = await withDump(fetchRoster);
+  const { roster } = await withDump(fetchRoster);
   const byId = new Map(roster.map((p) => [p.id, p]));
 
   const hunter = byId.get("12530");

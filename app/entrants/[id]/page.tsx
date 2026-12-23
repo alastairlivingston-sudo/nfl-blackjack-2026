@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Container, Card, CardTitle, CardSubtitle, StatePill, ScoreMeter, PlayerRow, type LineupState } from "@/design";
 import { getLineup, getScoreboardRow } from "@/lib/db/queries";
-import { isLocked } from "@/lib/lock";
+import { liveSeason } from "@/lib/season-state";
 
 export const revalidate = 60;
 
@@ -18,17 +18,20 @@ export async function generateMetadata({
 }
 
 export default async function EntrantPage({ params }: { params: Promise<{ id: string }> }) {
-  // Lineups are private until lock — see PLAN.md "Lock & reveal".
-  if (!isLocked()) notFound();
-
   const { id } = await params;
-  const [row, lineup] = await Promise.all([getScoreboardRow(id), getLineup(id)]);
+  // Null for anyone whose season hasn't kicked off: lineups are private until lock.
+  const row = await getScoreboardRow(id);
   if (!row) notFound();
+  const lineup = await getLineup(id);
+  const archived = row.season < (await liveSeason());
 
   return (
     <Container className="space-y-6 py-8">
-      <Link href="/scoreboard" className="text-sm font-medium text-violet-300 hover:text-white">
-        ← Scoreboard
+      <Link
+        href={archived ? `/${row.season}` : "/scoreboard"}
+        className="text-sm font-medium text-violet-300 hover:text-white"
+      >
+        ← {archived ? `${row.season} results` : "Scoreboard"}
       </Link>
 
       <Card>
@@ -52,7 +55,7 @@ export default async function EntrantPage({ params }: { params: Promise<{ id: st
             <Link key={p.playerId} href={`/players/${p.playerId}`}>
               <PlayerRow
                 name={p.fullName}
-                team={`${p.team ?? "FA"} · ${p.position}`}
+                team={archived ? p.position : `${p.team ?? "FA"} · ${p.position}`}
                 position={p.position}
                 trailing={<Tds n={p.nonPassingTd} />}
               />

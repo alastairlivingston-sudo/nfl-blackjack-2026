@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Container, Card, CardTitle, CardSubtitle } from "@/design";
+import { Container } from "@/design";
 import { listPickedPlayers } from "@/lib/db/queries";
-import { isLocked } from "@/lib/lock";
 import { PlayerSearch } from "./PlayerSearch";
 
 export const metadata: Metadata = {
@@ -14,8 +13,7 @@ export const metadata: Metadata = {
 export const revalidate = 60;
 
 export default async function PlayersPage() {
-  const locked = isLocked();
-  const picked = locked ? await listPickedPlayers() : [];
+  const picked = await listPickedPlayers();
 
   return (
     <Container className="space-y-6 py-8">
@@ -30,14 +28,7 @@ export default async function PlayersPage() {
         </p>
       </header>
 
-      {!locked ? (
-        <Card>
-          <CardTitle>Picks are still private</CardTitle>
-          <CardSubtitle>Lineups reveal at Week 1 kickoff — come back then.</CardSubtitle>
-        </Card>
-      ) : (
-        <PlayerSearch players={picked} />
-      )}
+      <PlayerSearch players={picked} />
     </Container>
   );
 }

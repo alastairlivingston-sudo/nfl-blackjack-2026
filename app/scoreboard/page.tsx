@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Container, Card, CardTitle, CardSubtitle, StatePill, Badge, type LineupState } from "@/design";
+import { Container, Card, Badge } from "@/design";
 import { getEnteredEntrants, getScoreboard, getStatsRefreshedAt } from "@/lib/db/queries";
-import { isLocked } from "@/lib/lock";
-import { BLACKJACK_TARGET } from "@/lib/scoring/score";
+import { getSeasonState } from "@/lib/season-state";
 import { NextSeasonCard } from "../NextSeasonCard";
 import { LiveRefresh } from "./LiveRefresh";
+import { ScoreboardList } from "./ScoreboardList";
 
 /** Date + time in UK (Europe/London) time, e.g. "3 Jul 2026, 14:05". */
 function formatUkTime(d: Date): string {
@@ -26,111 +26,52 @@ export const metadata: Metadata = {
 export const revalidate = 60;
 
 export default async function ScoreboardPage() {
-  const locked = isLocked();
-  // Pre-lock reads entrants directly (so a fresh submission shows immediately);
-  // post-lock reads the precomputed leaderboard for totals/state/rank.
-  const rows = locked ? await getScoreboard() : [];
-  const entered = locked ? [] : await getEnteredEntrants();
-  const count = locked ? rows.length : entered.length;
-  const refreshedAt = locked ? await getStatsRefreshedAt() : null;
+  const { live } = await getSeasonState();
+  const rows = await getScoreboard(live);
+  // A season goes live at kickoff but its first standings are written by the
+  // next cron run, so until then show who's in rather than an empty board.
+  const entered = rows.length === 0 ? await getEnteredEntrants(live) : [];
+  const refreshedAt = rows.length > 0 ? await getStatsRefreshedAt() : null;
 
   return (
     <Container className="space-y-6 py-8">
       <header>
-        <p className="text-sm font-semibold uppercase tracking-widest text-violet-300">
-          2026 Season
-        </p>
+        <p className="text-sm font-semibold uppercase tracking-widest text-violet-300">{live} Season</p>
         <h1 className="mt-2 text-3xl font-extrabold tracking-tight">Scoreboard</h1>
         <p className="mt-2 text-muted">
-          {locked
-            ? "Lineups are locked — totals update once a day, and every 10 minutes during Sunday RedZone."
-            : "Lineups stay private until Week 1 kickoff. Entrants below have submitted; totals and picks reveal at lock."}
+          Lineups are locked — totals update once a day, and every 10 minutes during Sunday RedZone.
         </p>
         {refreshedAt ? (
           <p className="mt-1 text-xs text-muted">
             Stats last refreshed: {formatUkTime(refreshedAt)} (UK time)
           </p>
         ) : null}
-        {locked ? (
-          <div className="mt-3 flex flex-wrap items-center gap-3">
-            <LiveRefresh />
-            <Link href="/players" className="text-sm font-medium text-violet-300 hover:text-white">
-              Who picked who? Search players →
-            </Link>
-          </div>
-        ) : null}
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <LiveRefresh />
+          <Link href="/players" className="text-sm font-medium text-violet-300 hover:text-white">
+            Who picked who? Search players →
+          </Link>
+        </div>
       </header>
 
-      {locked ? <NextSeasonCard /> : null}
+      <NextSeasonCard />
 
-      {count === 0 ? (
-        <Card>
-          <CardTitle>No entrants yet</CardTitle>
-          <CardSubtitle>Come back once entries open.</CardSubtitle>
-        </Card>
-      ) : locked ? (
+      {entered.length > 0 ? (
         <Card className="divide-y divide-border p-0">
-          {rows.map((row, i) => (
-            <ScoreboardRow key={row.entrantId} row={row} locked position={i + 1} />
-          ))}
-        </Card>
-      ) : (
-        <Card className="divide-y divide-border p-0">
+          <p className="px-4 py-3 text-sm text-muted">We&apos;ve kicked off! Standings appear after the first daily update.</p>
           {entered.map((row, i) => (
             <div key={row.entrantId} className="flex items-center justify-between gap-3 px-4 py-3">
               <div className="flex min-w-0 items-center gap-3">
-                <span className="w-6 shrink-0 text-right text-sm font-bold tabular-nums text-muted">
-                  {i + 1}
-                </span>
+                <span className="w-6 shrink-0 text-right text-sm font-bold tabular-nums text-muted">{i + 1}</span>
                 <span className="truncate font-semibold">{row.displayName}</span>
               </div>
               <Badge>Entered</Badge>
             </div>
           ))}
         </Card>
+      ) : (
+        <ScoreboardList rows={rows} />
       )}
     </Container>
-  );
-}
-
-function ScoreboardRow({
-  row,
-  locked,
-  position,
-}: {
-  row: Awaited<ReturnType<typeof getScoreboard>>[number];
-  locked: boolean;
-  position: number;
-}) {
-  // Over 21 is out of contention whether or not the lineup is valid — grey it out
-  // (the query already sorts these to the bottom).
-  const busted = locked && row.totalTd > BLACKJACK_TARGET;
-  const content = (
-    <div
-      className={`flex items-center justify-between gap-3 px-4 py-3${busted ? " opacity-40 grayscale" : ""}`}
-    >
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="w-6 shrink-0 text-right text-sm font-bold tabular-nums text-muted">
-          {locked && row.rank ? row.rank : position}
-        </span>
-        <span className="truncate font-semibold">{row.displayName}</span>
-      </div>
-      {locked ? (
-        <div className="flex shrink-0 items-center gap-3">
-          <span className="font-mono text-sm font-bold tabular-nums">{row.totalTd} / 21</span>
-          <StatePill state={row.state as LineupState} />
-        </div>
-      ) : (
-        <Badge>Entered</Badge>
-      )}
-    </div>
-  );
-
-  if (!locked) return content;
-
-  return (
-    <Link href={`/entrants/${row.entrantId}`} className="block hover:bg-white/5">
-      {content}
-    </Link>
   );
 }

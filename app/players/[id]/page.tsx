@@ -3,7 +3,6 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Container, Card, CardTitle, CardSubtitle, PositionBadge, Badge } from "@/design";
 import { getPlayer, getPlayerPickers } from "@/lib/db/queries";
-import { isLocked } from "@/lib/lock";
 
 export async function generateMetadata({
   params,
@@ -22,8 +21,7 @@ export default async function PlayerPage({ params }: { params: Promise<{ id: str
   const player = await getPlayer(id);
   if (!player) notFound();
 
-  const locked = isLocked();
-  const pickers = locked ? await getPlayerPickers(id) : [];
+  const pickers = await getPlayerPickers(id);
 
   return (
     <Container className="space-y-6 py-8">
@@ -79,7 +77,7 @@ export default async function PlayerPage({ params }: { params: Promise<{ id: str
         )}
       </Card>
 
-      {locked && pickers.length > 0 ? (
+      {pickers.length > 0 ? (
         <Card>
           <CardTitle>Picked by</CardTitle>
           <div className="mt-3 flex flex-wrap gap-2">

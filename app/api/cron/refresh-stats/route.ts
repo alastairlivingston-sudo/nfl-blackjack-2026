@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { ingestSeason, computeLeaderboard, refreshRoster, type RosterRefresh } from "@/lib/jobs/refresh";
-import { currentSeason } from "@/lib/season";
+import { ingestSeason, computeLeaderboard, refreshNextKickoff, refreshRoster, type RosterRefresh } from "@/lib/jobs/refresh";
+import { getSeasonState } from "@/lib/season-state";
 import { sendCronFailureAlert } from "@/lib/email";
 
 export const maxDuration = 60;
@@ -26,13 +26,25 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const season = currentSeason();
+  const { live: season, next, nextKickoff } = await getSeasonState();
+
+  // Next season's lock time. Not fatal: until this lands we lock on an
+  // estimate, so only make noise once that's close enough to matter.
+  try {
+    const kickoff = await refreshNextKickoff();
+    if (!kickoff && nextKickoff.getTime() - Date.now() < 14 * 24 * 60 * 60 * 1000) {
+      throw new Error(`No ${next} schedule from ESPN yet; lineups will lock on our estimate, ${nextKickoff.toISOString()}`);
+    }
+  } catch (err) {
+    console.error("Kickoff refresh failed (continuing)", err);
+    if (nextKickoff.getTime() - Date.now() < 14 * 24 * 60 * 60 * 1000) await sendCronFailureAlert(err);
+  }
 
   let roster: RosterRefresh | null = null;
   try {
     roster = await refreshRoster();
     console.log(
-      `Roster refresh: ${roster.rostered} rostered, ${roster.added} added, ${roster.deactivated} deactivated`,
+      `Roster refresh: ${roster.rostered} rostered, ${roster.freeAgents} free agents, ${roster.added} added, ${roster.deactivated} deactivated`,
     );
     if (roster.pickedDeactivated.length > 0) {
       // Their picks still stand and still score; this is a prompt to check

@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, useTransition } from "react";
 import { Button, Card, CardTitle, CardSubtitle, Input, PlayerRow } from "@/design";
-import { saveLineup, type ActionState } from "./actions";
+import type { ActionState } from "./actions";
 
 /** A player as shown in a lineup row — all the picker needs to render one. */
 export interface PickedPlayer {
@@ -16,27 +16,26 @@ export interface PickedPlayer {
 
 interface PlayerOption extends PickedPlayer {
   searchName: string;
-  /** Absent in the legacy static file; only `false` means "not pickable". */
+  /** Only in the static fallback file, where `false` means "not pickable". */
   active?: boolean;
+  freeAgent?: boolean;
 }
 
 export function PlayerPicker({
   initialPlayers,
-  save = saveLineup,
-  title = "Your lineup",
-  subtitle = "Pick exactly 5 players. Hit exactly 21 non-passing TDs for blackjack.",
-  allowPartial = false,
+  save,
+  title,
+  subtitle,
 }: {
   initialPlayers: PickedPlayer[];
-  save?: (playerIds: string[]) => Promise<ActionState>;
-  title?: string;
-  subtitle?: string;
-  /** Let people save fewer than 5 and come back to finish. */
-  allowPartial?: boolean;
+  save: (playerIds: string[]) => Promise<ActionState>;
+  title: string;
+  subtitle: string;
 }) {
   const [players, setPlayers] = useState<PlayerOption[]>([]);
   const [selected, setSelected] = useState<PickedPlayer[]>(initialPlayers);
   const [query, setQuery] = useState("");
+  const [showFreeAgents, setShowFreeAgents] = useState(false);
   const [error, setError] = useState<string | undefined>();
   const [saved, setSaved] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -66,11 +65,14 @@ export function PlayerPicker({
 
   const selectedIds = useMemo(() => new Set(selected.map((p) => p.id)), [selected]);
 
-  const results = useMemo(() => {
+  const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    return players.filter((p) => !selectedIds.has(p.id) && p.searchName.includes(q)).slice(0, 8);
+    return players.filter((p) => !selectedIds.has(p.id) && p.searchName.includes(q));
   }, [players, query, selectedIds]);
+  const results = matches.filter((p) => showFreeAgents || !p.freeAgent).slice(0, 8);
+  // Without this, searching for an out-of-contract player just looks broken.
+  const hiddenFreeAgents = showFreeAgents ? 0 : matches.filter((p) => p.freeAgent).length;
 
   function addPlayer(player: PickedPlayer) {
     if (selected.length >= 5) return;
@@ -139,12 +141,31 @@ export function PlayerPicker({
           ) : null}
         </div>
       ) : null}
+      {selected.length < 5 ? (
+        <div className="mt-3 space-y-1">
+          <label className="flex items-center gap-2 text-sm text-muted">
+            <input
+              type="checkbox"
+              checked={showFreeAgents}
+              onChange={(e) => setShowFreeAgents(e.target.checked)}
+              className="h-4 w-4 rounded border-border bg-surface-2"
+            />
+            Include free agents (no team right now)
+          </label>
+          {results.length === 0 && hiddenFreeAgents > 0 ? (
+            <p className="text-xs text-warning">
+              {hiddenFreeAgents === 1 ? "1 free agent matches" : `${hiddenFreeAgents} free agents match`} your
+              search. Tick the box to see {hiddenFreeAgents === 1 ? "them" : "them all"}.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? <p className="mt-3 text-sm text-danger">{error}</p> : null}
       {saved ? <p className="mt-3 text-sm text-success">{selected.length === 5 ? "Lineup saved." : `Saved — ${selected.length} of 5 picked.`}</p> : null}
 
-      <Button className="mt-4" disabled={(!allowPartial && selected.length !== 5) || pending} onClick={handleSubmit}>
-        {pending ? "Saving…" : selected.length === 5 || !allowPartial ? "Save lineup" : "Save for now"}
+      <Button className="mt-4" disabled={pending} onClick={handleSubmit}>
+        {pending ? "Saving…" : selected.length === 5 ? "Save lineup" : "Save for now"}
       </Button>
     </Card>
   );

@@ -1,5 +1,5 @@
 {
-  "id": "b6504638-a6f9-49a3-93e4-8dfbb5b38022",
+  "id": "03c0c0aa-f0fb-4e33-9181-9a195326fe1e",
   "prevId": "f4b37943-5f82-4c6e-87ee-833dc88986c3",
   "version": "7",
   "dialect": "postgresql",
@@ -105,8 +105,8 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.early_entries": {
-      "name": "early_entries",
+    "public.entrants": {
+      "name": "entrants",
       "schema": "",
       "columns": {
         "id": {
@@ -119,74 +119,8 @@
           "name": "season",
           "type": "smallint",
           "primaryKey": false,
-          "notNull": true
-        },
-        "email": {
-          "name": "email",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "display_name": {
-          "name": "display_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "age_confirmed": {
-          "name": "age_confirmed",
-          "type": "boolean",
-          "primaryKey": false,
           "notNull": true,
-          "default": false
-        },
-        "picks": {
-          "name": "picks",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "picks_changed_at": {
-          "name": "picks_changed_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "early_entries_season_email_unique": {
-          "name": "early_entries_season_email_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "season",
-            "email"
-          ]
-        }
-      },
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.entrants": {
-      "name": "entrants",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
+          "default": 2026
         },
         "email": {
           "name": "email",
@@ -251,10 +185,11 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "entrants_email_unique": {
-          "name": "entrants_email_unique",
+        "entrants_season_email_unique": {
+          "name": "entrants_season_email_unique",
           "nullsNotDistinct": false,
           "columns": [
+            "season",
             "email"
           ]
         }
@@ -538,6 +473,12 @@
           "type": "smallint",
           "primaryKey": false,
           "notNull": true
+        },
+        "team_at_pick": {
+          "name": "team_at_pick",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},
@@ -761,6 +702,13 @@
           "notNull": true,
           "default": true
         },
+        "free_agent": {
+          "name": "free_agent",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "search_name": {
           "name": "search_name",
           "type": "text",
@@ -772,6 +720,31 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.season_schedule": {
+      "name": "season_schedule",
+      "schema": "",
+      "columns": {
+        "season": {
+          "name": "season",
+          "type": "smallint",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "kickoff_at": {
+          "name": "kickoff_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
         }
       },
       "indexes": {},

@@ -1,7 +1,9 @@
 import Link from "next/link";
+import { getSeasonState } from "@/lib/season-state";
 import { Card, CardTitle, CardSubtitle, Container } from "@/design";
 
-export default function PrivacyPage() {
+export default async function PrivacyPage() {
+  const { next } = await getSeasonState();
   return (
     <Container className="py-8">
       <Card>
@@ -22,8 +24,8 @@ export default function PrivacyPage() {
             If you sign up early for next season, we store the same details plus your early picks.
             They stay private until that season kicks off, and we won&apos;t email you or send you
             notifications about it. You can remove yourself at any time on the{" "}
-            <Link href="/2027" className="font-semibold text-violet-300 hover:text-white">
-              2027 page
+            <Link href={`/${next}`} className="font-semibold text-violet-300 hover:text-white">
+              {next} page
             </Link>
             .
           </p>

@@ -1,5 +1,5 @@
 /**
- * What to tell someone about a player in their early team whose situation has
+ * What to tell someone about a player in their next-season team whose situation has
  * moved since they saved: `savedTeam` is the snapshot, `team` today's roster
  * (null = not on one). Undefined when nothing changed.
  */

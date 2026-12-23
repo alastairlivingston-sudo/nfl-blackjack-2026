@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
+import { liveSeason } from "@/lib/season-state";
 import { Card, CardTitle, CardSubtitle, Container } from "@/design";
 
 export const metadata: Metadata = {
   title: "Rules · Touchdown Blackjack",
 };
 
-export default function RulesPage() {
+export default async function RulesPage() {
+  const live = await liveSeason();
   return (
     <Container className="space-y-4 py-8">
       <Card>
@@ -20,7 +22,7 @@ export default function RulesPage() {
         </Rule>
         <Rule title="The score">
           Each player&apos;s <span className="text-foreground">non-passing touchdowns</span> (rushing,
-          receiving, return and recovery) are added up across the 2026 regular season, weeks 1–18.
+          receiving, return and recovery) are added up across the {live} regular season, weeks 1–18.
           Your lineup&apos;s total is the sum across all 5 players.
         </Rule>
         <Rule title="The goal">
@@ -35,8 +37,10 @@ export default function RulesPage() {
         <Rule title="Winning">
           You have to land on <span className="font-semibold text-foreground">exactly 21</span> to win
           — closest-to-21 does not win. Among valid lineups, anyone whose total is exactly 21 wins;
-          anything under (short) or over (bust) cannot. Ties between 21s are broken by whoever
-          submitted their lineup first.
+          anything under (short) or over (bust) cannot. Ties between 21s are broken by whoever{" "}
+          {live === 2026
+            ? "submitted their lineup first."
+            : "settled on their lineup first: changing a player restarts your clock."}
         </Rule>
         <Rule title="If everyone busts or falls short">
           Like in 2025, when no one hit blackjack, the prizes are given away by random draw at the

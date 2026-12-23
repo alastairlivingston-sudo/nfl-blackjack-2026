@@ -4,10 +4,10 @@
  * table — never raw picks/stats — so it stays cheap under concurrent load
  * (see PLAN.md "Scalability for ~1,000 users").
  */
-import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { db } from "./client";
-import { earlyEntries, entrants, feedback, generatorScores, jobLeases, leaderboard, loginAttempts, picks, players, playerWeekStats, playerSeasonTeam, type EarlyPick } from "./schema";
-import { currentSeason } from "../season";
+import { entrants, feedback, generatorScores, jobLeases, leaderboard, loginAttempts, picks, players, playerWeekStats, playerSeasonTeam } from "./schema";
+import { liveSeason } from "../season-state";
 import { BLACKJACK_TARGET } from "../scoring/score";
 
 export interface ScoreboardRow {
@@ -26,23 +26,21 @@ export interface EnteredRow {
 }
 
 /**
- * Pre-lock scoreboard source: everyone who has confirmed a lineup, straight
- * from `entrants` — NOT the `leaderboard` table. The leaderboard is only
- * written by the cron/admin recompute, so reading it pre-lock would hide a
- * user who just submitted until the next compute (up to a day). Ordered by
- * submission so the list is stable.
+ * Everyone with a full lineup, straight from `entrants`. Covers the hours
+ * between a season kicking off and the first cron run writing its
+ * `leaderboard` rows. Ordered by submission so the list is stable.
  */
-export async function getEnteredEntrants(): Promise<EnteredRow[]> {
+export async function getEnteredEntrants(season: number): Promise<EnteredRow[]> {
   const rows = await db()
     .select({ entrantId: entrants.id, displayName: entrants.displayName })
     .from(entrants)
-    .where(sql`${entrants.submittedAt} is not null`)
+    .where(and(eq(entrants.season, season), sql`${entrants.submittedAt} is not null`))
     .orderBy(asc(entrants.submittedAt));
   return rows;
 }
 
 /** Precomputed standings, best rank first then unranked entrants by total. */
-export async function getScoreboard(): Promise<ScoreboardRow[]> {
+export async function getScoreboard(season: number): Promise<ScoreboardRow[]> {
   const rows = await db()
     .select({
       entrantId: leaderboard.entrantId,
@@ -55,6 +53,7 @@ export async function getScoreboard(): Promise<ScoreboardRow[]> {
     })
     .from(leaderboard)
     .innerJoin(entrants, eq(entrants.id, leaderboard.entrantId))
+    .where(eq(entrants.season, season))
     // Busted lineups (over 21 — valid or not) always sink to the bottom.
     // Within each group, Postgres puts NULLs last on ASC by default so unranked
     // entrants follow ranked ones; ties fall back to closeness to 21 (highest
@@ -68,8 +67,8 @@ export async function getScoreboard(): Promise<ScoreboardRow[]> {
   return rows;
 }
 
-/** Single scoreboard row, for the per-entrant reveal page. */
-export async function getScoreboardRow(entrantId: string): Promise<ScoreboardRow | null> {
+/** Single scoreboard row, for the per-entrant reveal page. Never returns a season that hasn't kicked off. */
+export async function getScoreboardRow(entrantId: string): Promise<(ScoreboardRow & { season: number }) | null> {
   const [row] = await db()
     .select({
       entrantId: leaderboard.entrantId,
@@ -79,10 +78,11 @@ export async function getScoreboardRow(entrantId: string): Promise<ScoreboardRow
       valid: leaderboard.valid,
       rank: leaderboard.rank,
       submittedAt: entrants.submittedAt,
+      season: entrants.season,
     })
     .from(leaderboard)
     .innerJoin(entrants, eq(entrants.id, leaderboard.entrantId))
-    .where(eq(leaderboard.entrantId, entrantId));
+    .where(and(eq(leaderboard.entrantId, entrantId), lte(entrants.season, await liveSeason())));
   return row ?? null;
 }
 
@@ -95,9 +95,14 @@ export interface LineupPlayer {
   slot: number;
 }
 
-/** A revealed entrant's 5 picks with each player's season-to-date TD total. */
+/** A revealed entrant's 5 picks with each player's TD total for the season they entered. */
 export async function getLineup(entrantId: string): Promise<LineupPlayer[]> {
-  const totals = await seasonTotalsByPlayer();
+  const [entrant] = await db()
+    .select({ season: entrants.season })
+    .from(entrants)
+    .where(eq(entrants.id, entrantId));
+  if (!entrant) return [];
+  const totals = await seasonTotalsByPlayer(entrant.season);
 
   const rows = await db()
     .select({
@@ -137,7 +142,7 @@ export async function getPlayer(playerId: string): Promise<PlayerDetail | null> 
       recoveryTd: playerWeekStats.recoveryTd,
     })
     .from(playerWeekStats)
-    .where(and(eq(playerWeekStats.playerId, playerId), eq(playerWeekStats.season, currentSeason())))
+    .where(and(eq(playerWeekStats.playerId, playerId), eq(playerWeekStats.season, await liveSeason())))
     .orderBy(asc(playerWeekStats.week));
 
   const seasonTotal = weekRows.reduce(
@@ -153,13 +158,19 @@ export interface PlayerPicker {
   displayName: string;
 }
 
-/** Entrants who picked this player. Caller is responsible for respecting lock/reveal. */
+/** Live-season entrants who picked this player. Next season's picks are private, so never include them. */
 export async function getPlayerPickers(playerId: string): Promise<PlayerPicker[]> {
   return db()
     .select({ entrantId: entrants.id, displayName: entrants.displayName })
     .from(picks)
     .innerJoin(entrants, eq(entrants.id, picks.entrantId))
-    .where(eq(picks.playerId, playerId));
+    .where(
+      and(
+        eq(picks.playerId, playerId),
+        eq(entrants.season, await liveSeason()),
+        sql`${entrants.submittedAt} is not null`,
+      ),
+    );
 }
 
 export interface PickedPlayer {
@@ -173,10 +184,10 @@ export interface PickedPlayer {
 }
 
 /**
- * Every player in at least one confirmed lineup, with who picked them — the
+ * Every player in at least one live-season lineup, with who picked them — the
  * data behind the /players "who had them?" search. Small enough to ship whole
  * (≤ 5 picks × entrants) so the search filters client-side, like the entry
- * typeahead. Most-picked first. Caller is responsible for respecting lock/reveal.
+ * typeahead. Most-picked first. Next season's picks are private: never include them.
  */
 export async function listPickedPlayers(): Promise<PickedPlayer[]> {
   const totals = await seasonTotalsByPlayer();
@@ -194,7 +205,7 @@ export async function listPickedPlayers(): Promise<PickedPlayer[]> {
     .from(picks)
     .innerJoin(players, eq(players.id, picks.playerId))
     .innerJoin(entrants, eq(entrants.id, picks.entrantId))
-    .where(sql`${entrants.submittedAt} is not null`)
+    .where(and(eq(entrants.season, await liveSeason()), sql`${entrants.submittedAt} is not null`))
     .orderBy(asc(entrants.displayName));
 
   const byPlayer = new Map<string, PickedPlayer>();
@@ -247,14 +258,17 @@ export interface PickablePlayer {
   team: string | null;
   position: string;
   searchName: string;
+  /** Out of contract — the picker hides these unless asked. */
+  freeAgent: boolean;
 }
 
 /**
  * The pool the entry typeahead offers, straight from the DB so it moves with
  * the nightly roster refresh (see lib/jobs/refresh.ts#refreshRoster) instead of
- * being frozen at deploy time in `public/players.json`. `active = false` rows —
- * players cut, retired, or only ever imported for a historical 21 Generator
- * season — stay in the table (picks reference them) but are not offerable.
+ * being frozen at deploy time in `public/players.json`: everyone on a roster,
+ * plus free agents (flagged). Other `active = false` rows — retired players, or
+ * ones only ever imported for a historical 21 Generator season — stay in the
+ * table (picks reference them) but are not offerable.
  */
 export async function listPickablePlayers(): Promise<PickablePlayer[]> {
   return db()
@@ -264,9 +278,10 @@ export async function listPickablePlayers(): Promise<PickablePlayer[]> {
       team: players.team,
       position: players.position,
       searchName: players.searchName,
+      freeAgent: players.freeAgent,
     })
     .from(players)
-    .where(eq(players.active, true))
+    .where(or(eq(players.active, true), eq(players.freeAgent, true)))
     .orderBy(asc(players.fullName));
 }
 
@@ -465,6 +480,7 @@ export async function claimJobLease(name: string, ttlMs: number, now: Date = new
 
 export interface Entrant {
   id: string;
+  season: number;
   email: string;
   displayName: string;
   socialHandle: string | null;
@@ -485,17 +501,22 @@ export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-export async function getEntrantByEmail(email: string): Promise<Entrant | null> {
-  const [row] = await db().select().from(entrants).where(eq(entrants.email, normalizeEmail(email)));
+/** Someone's entry for one season (the live one unless told otherwise). */
+export async function getEntrantByEmail(email: string, season?: number): Promise<Entrant | null> {
+  const [row] = await db()
+    .select()
+    .from(entrants)
+    .where(and(eq(entrants.email, normalizeEmail(email)), eq(entrants.season, season ?? (await liveSeason()))));
   return row ?? null;
 }
 
 export interface NewEntrantProfile {
+  season: number;
   email: string;
   displayName: string;
   socialHandle?: string | null;
   tagConsent: boolean;
-  donationConfirmed: boolean;
+  donationConfirmed?: boolean;
   ageConfirmed: boolean;
   sleeperHandle?: string | null;
 }
@@ -506,14 +527,12 @@ export async function upsertEntrantProfile(profile: NewEntrantProfile): Promise<
     .insert(entrants)
     .values({ id: crypto.randomUUID(), ...profile, email: normalizeEmail(profile.email) })
     .onConflictDoUpdate({
-      target: entrants.email,
+      target: [entrants.season, entrants.email],
       set: {
         displayName: profile.displayName,
         socialHandle: profile.socialHandle ?? null,
         tagConsent: profile.tagConsent,
-        donationConfirmed: profile.donationConfirmed,
         ageConfirmed: profile.ageConfirmed,
-        sleeperHandle: profile.sleeperHandle ?? null,
       },
     })
     .returning();
@@ -550,31 +569,93 @@ export async function getPlayersByIds(
     .where(inArray(players.id, ids));
 }
 
+export interface DraftPick {
+  id: string;
+  fullName: string;
+  team: string | null;
+  position: string;
+  /** Their team when the pick was saved — differs from `team` if they've moved. */
+  teamAtPick: string | null;
+}
+
+/** Someone's own next-season picks, for the editor. Private until that season kicks off. */
+export async function getDraftPicks(entrantId: string): Promise<DraftPick[]> {
+  return db()
+    .select({
+      id: players.id,
+      fullName: players.fullName,
+      team: players.team,
+      position: players.position,
+      teamAtPick: picks.teamAtPick,
+    })
+    .from(picks)
+    .innerJoin(players, eq(players.id, picks.playerId))
+    .where(eq(picks.entrantId, entrantId))
+    .orderBy(asc(picks.slot));
+}
+
 /**
- * Replaces an entrant's 5 picks atomically-ish (delete + insert; neon-http
- * has no multi-statement transactions, but this route is single-writer per
- * entrant so a clobbered intermediate state isn't a real risk). Sets
- * `submittedAt` once, on first confirmation — edits before lock don't reset
- * the tie-break clock (see PLAN.md "Win condition").
+ * Saves 0-5 picks. `submittedAt` is the tie-break clock: null until there are
+ * 5, then the last time the *set* of players changed, so re-saving or
+ * reordering the same team doesn't cost anyone their place. The team snapshot
+ * is always refreshed (saving acknowledges any move).
+ *
+ * Neon's HTTP driver has no interactive transactions, so writes go upsert →
+ * delete → clock: dying partway leaves extra picks to re-save, never fewer.
  */
-export async function replacePicks(entrantId: string, playerIds: string[]): Promise<void> {
-  if (playerIds.length !== 5) {
-    throw new Error(`replacePicks expects exactly 5 player ids, got ${playerIds.length}`);
-  }
+export async function saveTeam(
+  entrantId: string,
+  next: { playerId: string; team: string | null }[],
+): Promise<void> {
+  if (next.length > 5) throw new Error(`saveTeam expects at most 5 picks, got ${next.length}`);
   const conn = db();
-  await conn.delete(picks).where(eq(picks.entrantId, entrantId));
-  await conn.insert(picks).values(
-    playerIds.map((playerId, i) => ({
-      id: crypto.randomUUID(),
-      entrantId,
-      playerId,
-      slot: i + 1,
-    })),
+  const before = new Set(await getEntrantPickIds(entrantId));
+  const same = before.size === next.length && next.every((p) => before.has(p.playerId));
+
+  if (next.length > 0) {
+    await conn
+      .insert(picks)
+      .values(
+        next.map((p, i) => ({
+          id: crypto.randomUUID(),
+          entrantId,
+          playerId: p.playerId,
+          slot: i + 1,
+          teamAtPick: p.team,
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [picks.entrantId, picks.playerId],
+        set: { slot: sql`excluded.slot`, teamAtPick: sql`excluded.team_at_pick` },
+      });
+  }
+  if (same) {
+    // Still make sure a full team has a clock, in case an earlier save died before setting it.
+    if (next.length === 5) {
+      await conn
+        .update(entrants)
+        .set({ submittedAt: sql`coalesce(${entrants.submittedAt}, now())` })
+        .where(eq(entrants.id, entrantId));
+    }
+    return;
+  }
+  await conn.delete(picks).where(
+    and(
+      eq(picks.entrantId, entrantId),
+      next.length > 0 ? notInArray(picks.playerId, next.map((p) => p.playerId)) : undefined,
+    ),
   );
   await conn
     .update(entrants)
-    .set({ submittedAt: sql`coalesce(${entrants.submittedAt}, now())` })
+    .set({ submittedAt: next.length === 5 ? new Date() : null })
     .where(eq(entrants.id, entrantId));
+}
+
+/** Withdraws someone from one season (picks go too, by cascade). */
+export async function deleteEntrant(season: number, email: string): Promise<void> {
+  await db()
+    .delete(entrants)
+    .where(and(eq(entrants.season, season), eq(entrants.email, normalizeEmail(email))));
 }
 
 export interface EntrantExportRow {
@@ -588,65 +669,6 @@ export interface EntrantExportRow {
   picks: string[]; // player full names, slot order
 }
 
-export type EarlyEntry = typeof earlyEntries.$inferSelect;
-
-/** Someone's early sign-up for a future season, or null (PLAN.md Session 15). */
-export async function getEarlyEntry(season: number, email: string): Promise<EarlyEntry | null> {
-  const [row] = await db()
-    .select()
-    .from(earlyEntries)
-    .where(and(eq(earlyEntries.season, season), eq(earlyEntries.email, normalizeEmail(email))));
-  return row ?? null;
-}
-
-/** Creates the sign-up, or updates its details. Never touches picks. */
-export async function upsertEarlyEntry(input: {
-  season: number;
-  email: string;
-  displayName: string;
-  ageConfirmed: boolean;
-}): Promise<void> {
-  const { displayName, ageConfirmed } = input;
-  await db()
-    .insert(earlyEntries)
-    .values({ id: crypto.randomUUID(), ...input, email: normalizeEmail(input.email) })
-    .onConflictDoUpdate({
-      target: [earlyEntries.season, earlyEntries.email],
-      set: { displayName, ageConfirmed },
-    });
-}
-
-/**
- * Saves 0-5 picks. The tie-break clock restarts only when the set of players
- * changes, so re-saving or reordering the same team doesn't cost anyone their
- * place. The team snapshot is always refreshed: saving acknowledges any move.
- */
-export async function saveEarlyPicks(entry: EarlyEntry, next: EarlyPick[]): Promise<void> {
-  const before = new Set(entry.picks.map((p) => p.playerId));
-  const same = before.size === next.length && next.every((p) => before.has(p.playerId));
-  await db()
-    .update(earlyEntries)
-    .set({ picks: next, ...(same ? {} : { picksChangedAt: next.length > 0 ? new Date() : null }) })
-    .where(eq(earlyEntries.id, entry.id));
-}
-
-export async function deleteEarlyEntry(season: number, email: string): Promise<void> {
-  await db()
-    .delete(earlyEntries)
-    .where(and(eq(earlyEntries.season, season), eq(earlyEntries.email, normalizeEmail(email))));
-}
-
-export async function getEarlyEntryStats(season: number): Promise<{ signedUp: number; complete: number }> {
-  const [row] = await db()
-    .select({
-      signedUp: sql<number>`count(*)`,
-      complete: sql<number>`count(*) filter (where jsonb_array_length(${earlyEntries.picks}) = 5)`,
-    })
-    .from(earlyEntries)
-    .where(eq(earlyEntries.season, season));
-  return { signedUp: Number(row.signedUp), complete: Number(row.complete) };
-}
-
 /**
  * Full entrant dump for the admin CSV export — display name, social handle,
  * consent + donation flags, and each lineup's 5 player names. Deliberately
@@ -655,7 +677,7 @@ export async function getEarlyEntryStats(season: number): Promise<{ signedUp: nu
  * One DB round-trip for entrants, one for picks, stitched in memory so the
  * row order stays by submission.
  */
-export async function exportEntrants(): Promise<EntrantExportRow[]> {
+export async function exportEntrants(season: number): Promise<EntrantExportRow[]> {
   const conn = db();
 
   const entrantRows = await conn
@@ -670,7 +692,7 @@ export async function exportEntrants(): Promise<EntrantExportRow[]> {
       createdAt: entrants.createdAt,
     })
     .from(entrants)
-    .where(sql`${entrants.submittedAt} is not null`)
+    .where(and(eq(entrants.season, season), sql`${entrants.submittedAt} is not null`))
     .orderBy(asc(entrants.submittedAt), asc(entrants.createdAt));
 
   const pickRows = await conn
@@ -703,25 +725,16 @@ export interface AdminStats {
   submittedCount: number;
 }
 
-/** Counts for the admin dashboard — total profiles vs. confirmed lineups. */
-export async function getAdminStats(): Promise<AdminStats> {
+/** Counts for the admin dashboard — total profiles vs. full lineups, for one season. */
+export async function getAdminStats(season: number): Promise<AdminStats> {
   const [row] = await db()
     .select({
       entrantCount: sql<number>`count(*)`,
       submittedCount: sql<number>`count(${entrants.submittedAt})`,
     })
-    .from(entrants);
+    .from(entrants)
+    .where(eq(entrants.season, season));
   return { entrantCount: Number(row.entrantCount), submittedCount: Number(row.submittedCount) };
-}
-
-/**
- * Wipes all game data (entrants, picks, leaderboard via cascade) so the
- * production DB can be reset between test rounds without touching the
- * `players` reference table, `player_week_stats` cache, or Auth.js identity
- * tables. Admin-gated, irreversible.
- */
-export async function resetGameData(): Promise<void> {
-  await db().delete(entrants);
 }
 
 export type FeedbackStatus = "new" | "triaged" | "done";
@@ -814,12 +827,13 @@ export async function recordLoginAttempt(email: string, ip: string): Promise<voi
 
 /**
  * Sums non-passing TDs per player for one season. Defaults to the live
- * game's season (`currentSeason()`) — must stay season-scoped now that
+ * game's season (`liveSeason()`) — must stay season-scoped now that
  * `playerWeekStats` also holds the 21 Generator's frozen 2025 totals
  * (see lib/db/queries.ts#getFinalSeasonTotals), or the live scoreboard and
  * player pages would double-count across seasons.
  */
-async function seasonTotalsByPlayer(season: number = currentSeason()): Promise<Map<string, number>> {
+async function seasonTotalsByPlayer(forSeason?: number): Promise<Map<string, number>> {
+  const season = forSeason ?? (await liveSeason());
   const rows = await db()
     .select({
       playerId: playerWeekStats.playerId,
